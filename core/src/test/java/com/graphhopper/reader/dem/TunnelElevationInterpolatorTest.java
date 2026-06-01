@@ -292,4 +292,44 @@ public class TunnelElevationInterpolatorTest extends EdgeElevationInterpolatorTe
         assertEquals(10, na.getEle(8), PRECISION);
         assertEquals(0, na.getEle(9), PRECISION);
     }
+
+    /**
+     * Mirrors the user's tunnel example (48.092417,9.107994 → 48.092783,9.107813): a
+     * tunnel approach where the tunnel-end tower node has a too-low DEM value. The
+     * ramp-extension walk should absorb that bad tower and anchor further out.
+     */
+    @Test
+    public void interpolatesBadTowerEndOfTunnel() {
+        // 0----1----2----3==T==4----5----6
+        // 100  100  100   90  100  100  100
+        NodeAccess na = graph.getNodeAccess();
+        na.setNode(0, 0, 0, 100);
+        na.setNode(1, 1, 0, 100);
+        na.setNode(2, 2, 0, 100);
+        na.setNode(3, 3, 0, 90);   // tunnel tower-end with BAD DEM
+        na.setNode(4, 4, 0, 100);
+        na.setNode(5, 5, 0, 100);
+        na.setNode(6, 6, 0, 100);
+
+        EdgeIteratorState e01 = GHUtility.setSpeed(60, true, true, accessEnc, speedEnc, graph.edge(0, 1).setDistance(20));
+        EdgeIteratorState e12 = GHUtility.setSpeed(60, true, true, accessEnc, speedEnc, graph.edge(1, 2).setDistance(20));
+        EdgeIteratorState e23 = GHUtility.setSpeed(60, true, true, accessEnc, speedEnc, graph.edge(2, 3).setDistance(15));
+        EdgeIteratorState e34 = GHUtility.setSpeed(60, true, true, accessEnc, speedEnc, graph.edge(3, 4).setDistance(10));
+        EdgeIteratorState e45 = GHUtility.setSpeed(60, true, true, accessEnc, speedEnc, graph.edge(4, 5).setDistance(15));
+        EdgeIteratorState e56 = GHUtility.setSpeed(60, true, true, accessEnc, speedEnc, graph.edge(5, 6).setDistance(20));
+
+        e01.set(roadEnvEnc, normalRoadEnvironment);
+        e12.set(roadEnvEnc, normalRoadEnvironment);
+        e23.set(roadEnvEnc, normalRoadEnvironment);
+        e34.set(roadEnvEnc, interpolatableRoadEnvironment);
+        e45.set(roadEnvEnc, normalRoadEnvironment);
+        e56.set(roadEnvEnc, normalRoadEnvironment);
+
+        edgeElevationInterpolator.execute();
+
+        assertEquals(100, na.getEle(3), PRECISION); // was 90, now interpolated
+        assertEquals(100, na.getEle(4), PRECISION);
+        assertEquals(100, na.getEle(2), PRECISION); // anchor, unchanged
+        assertEquals(100, na.getEle(5), PRECISION);
+    }
 }
