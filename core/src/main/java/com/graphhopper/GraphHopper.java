@@ -1408,15 +1408,28 @@ public class GraphHopper {
     protected void importPublicTransit() {
     }
 
+    /** Prototype switch — flip to true to use the LaplaceElevationSmoother instead of the
+     * walker-based EdgeElevationInterpolator for bridges and tunnels. Ferries always use the
+     * original because SkadiProvider's bathymetric data benefits from the simpler logic.
+     * Will be replaced by a config key once the prototype is validated. */
+    static boolean USE_LAPLACE_SMOOTHER = "true".equals(System.getProperty("gh.elevation.laplace"));
+
     void interpolateBridgesTunnelsAndFerries() {
         if (encodingManager.hasEncodedValue(RoadEnvironment.KEY)) {
             EnumEncodedValue<RoadEnvironment> roadEnvEnc = encodingManager.getEnumEncodedValue(RoadEnvironment.KEY, RoadEnvironment.class);
             StopWatch sw = new StopWatch().start();
-            new EdgeElevationInterpolator(baseGraph.getBaseGraph(), roadEnvEnc, RoadEnvironment.TUNNEL).execute();
-            float tunnel = sw.stop().getSeconds();
-            sw = new StopWatch().start();
-            new EdgeElevationInterpolator(baseGraph.getBaseGraph(), roadEnvEnc, RoadEnvironment.BRIDGE).execute();
-            float bridge = sw.stop().getSeconds();
+            float bridge, tunnel;
+            if (USE_LAPLACE_SMOOTHER) {
+                // single pass handles both bridge & tunnel simultaneously
+                new LaplaceElevationSmoother(baseGraph.getBaseGraph(), roadEnvEnc).execute();
+                bridge = tunnel = sw.stop().getSeconds();
+            } else {
+                new EdgeElevationInterpolator(baseGraph.getBaseGraph(), roadEnvEnc, RoadEnvironment.TUNNEL).execute();
+                tunnel = sw.stop().getSeconds();
+                sw = new StopWatch().start();
+                new EdgeElevationInterpolator(baseGraph.getBaseGraph(), roadEnvEnc, RoadEnvironment.BRIDGE).execute();
+                bridge = sw.stop().getSeconds();
+            }
             // The SkadiProvider contains bathymetric data. For ferries this can result in bigger elevation changes
             // See #2098 for mor information
             sw = new StopWatch().start();
