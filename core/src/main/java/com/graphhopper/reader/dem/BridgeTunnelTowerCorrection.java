@@ -18,7 +18,10 @@
 package com.graphhopper.reader.dem;
 
 import com.carrotsearch.hppc.DoubleArrayList;
+import com.carrotsearch.hppc.IntArrayList;
 import com.carrotsearch.hppc.IntDoubleHashMap;
+import com.carrotsearch.hppc.cursors.IntCursor;
+import com.carrotsearch.hppc.cursors.IntDoubleCursor;
 import com.graphhopper.coll.GHBitSet;
 import com.graphhopper.coll.GHTBitSet;
 import com.graphhopper.routing.ev.EnumEncodedValue;
@@ -47,6 +50,10 @@ import java.util.PriorityQueue;
  * and replace the tower's elevation with the inverse-distance-weighted mean of the samples
  * (Shepard's IDW). Using shortest-path distances ensures the distance budget and IDW weights
  * are always correct regardless of traversal order.
+ * As the IDW cannot return a value outside the sampled range, a tower at the bottom (or top)
+ * of a real road gradient would be pulled towards its one-sided, far-away samples — so a
+ * correction is only applied if it does not increase the steepest tower-to-tower gradient
+ * over the incident edges (see {@link #steepensIncidentEdges}).
  * If a single edge would overshoot the budget, we sample along its way-geometry at the
  * cutoff so sparse graphs still produce a representative sample.
  * {@link EdgeElevationInterpolator} should run AFTER this class as it interpolates the
@@ -79,14 +86,23 @@ public class BridgeTunnelTowerCorrection {
 
         // pendingNodes starts as the set of structure-touching towers, i.e. candidates where we
         // might correct the elevation. During the correction loop, we clear() any candidate that
-        // ended up not actually corrected (skipped or IDW ≈ obs). After the loop, a set bit means
-        // "this node's elevation was changed", which is what the pillar loop needs.
+        // ended up not actually corrected (skipped, IDW ≈ obs or rejected by the steepening
+        // guard). After the loop, a set bit means "this node's elevation was changed", which is
+        // what the pillar loop needs.
+        // groundTouching marks nodes with at least one non-structure edge: towers without ground
+        // contact (inner towers of a multi-edge structure) keep a meaningless DEM elevation here
+        // and are later re-interpolated between the outer towers by EdgeElevationInterpolator,
+        // so the steepening guard must not judge a correction against them.
         BitSet pendingNodes = new BitSet(numNodes);
+        BitSet groundTouching = new BitSet(numNodes);
         AllEdgesIterator allIter = graph.getAllEdges();
         while (allIter.next()) {
             if (isStructureEdge(allIter)) {
                 pendingNodes.set(allIter.getBaseNode());
                 pendingNodes.set(allIter.getAdjNode());
+            } else {
+                groundTouching.set(allIter.getBaseNode());
+                groundTouching.set(allIter.getAdjNode());
             }
         }
 
@@ -94,16 +110,19 @@ public class BridgeTunnelTowerCorrection {
         sw = new StopWatch().start();
 
         // For every structure-touching tower, collect elevation samples via Dijkstra and decide
-        // the corrected elevation. Apply in place to reduce memory usage and as the traversal only
-        // samples pure-ground nodes (those that do not touch any structure edge) the
-        // already-corrected neighboring towers cannot contaminate later results.
+        // the corrected elevation. The traversal only samples pure-ground nodes (those that do
+        // not touch any structure edge), so the results are independent of the processing order.
+        // The corrections are collected first instead of applied in place, so that the steepening
+        // guard below can evaluate the post-correction state consistently for all towers — the
+        // map holds only structure towers and therefore stays small.
         // Scratch buffers allocated once and clear()ed per run to reduce GC pressure.
         DoubleArrayList sampleEles = new DoubleArrayList();
         DoubleArrayList sampleDists = new DoubleArrayList();
         GHBitSet settled = new GHTBitSet();
         IntDoubleHashMap distFromStart = new IntDoubleHashMap();
         PriorityQueue<double[]> pq = new PriorityQueue<>((a, b) -> Double.compare(a[0], b[0]));
-        int corrected = 0, skipped = 0;
+        IntDoubleHashMap newEles = new IntDoubleHashMap();
+        int skipped = 0;
         for (int n = 0; n < numNodes; n++) {
             if (!pendingNodes.get(n)) continue;
             sampleEles.clear();
@@ -123,13 +142,28 @@ public class BridgeTunnelTowerCorrection {
             // a smaller threshold previously let ~1 m underbias slip through.
             double newZ = inverseDistanceWeightedMean(sampleEles, sampleDists);
             double obs = nodeAccess.getEle(n);
-            if (Math.abs(newZ - obs) > 1e-6) {
-                nodeAccess.setNode(n, nodeAccess.getLat(n), nodeAccess.getLon(n), newZ);
-                corrected++;
-            } else {
+            if (Math.abs(newZ - obs) > 1e-6)
+                newEles.put(n, newZ);
+            else
                 pendingNodes.clear(n);
-            }
         }
+
+        // Steepening guard: reject corrections that would increase the steepest tower-to-tower
+        // gradient at the node. Each decision is taken against the complete set of proposed
+        // corrections (not the applied subset), so it is deterministic and independent of the
+        // node order: a viaduct whose two towers both sit in the valley DEM is still corrected,
+        // because the deck stays level when both ends are lifted together.
+        IntArrayList rejected = new IntArrayList();
+        for (IntDoubleCursor c : newEles)
+            if (steepensIncidentEdges(c.key, c.value, nodeAccess, explorer, newEles, groundTouching))
+                rejected.add(c.key);
+        for (IntCursor c : rejected) {
+            newEles.remove(c.value);
+            pendingNodes.clear(c.value);
+        }
+        for (IntDoubleCursor c : newEles)
+            nodeAccess.setNode(c.key, nodeAccess.getLat(c.key), nodeAccess.getLon(c.key), c.value);
+        int corrected = newEles.size();
 
         float dijkstraTime = sw.stop().getSeconds();
         sw = new StopWatch().start();
@@ -144,9 +178,36 @@ public class BridgeTunnelTowerCorrection {
                 reinterpolatePillars(edgeIter, nodeAccess, elevationInterpolator);
         }
 
-        LOGGER.info("BridgeTunnelTowerCorrection: corrected {} towers, skipped {} (insufficient road samples). " +
-                        "init {}s, dijkstra {}s, interpolate {}s",
-                corrected, skipped, (int) initTime, (int) dijkstraTime, (int) sw.stop().getSeconds());
+        LOGGER.info("BridgeTunnelTowerCorrection: corrected {} towers, skipped {} (insufficient road samples), " +
+                        "rejected {} (would steepen the road network). init {}s, dijkstra {}s, interpolate {}s",
+                corrected, skipped, rejected.size(), (int) initTime, (int) dijkstraTime, (int) sw.stop().getSeconds());
+    }
+
+    /**
+     * Returns true if changing the tower's elevation to {@code newZ} would increase the steepest
+     * tower-to-tower gradient over its incident edges, i.e. the "correction" would create a spike
+     * instead of removing one. This happens where the road has a real gradient towards the
+     * structure (e.g. descending to a small bridge over a stream): all samples lie uphill on one
+     * side, so the IDW pulls the tower up even though the DEM was self-consistent.
+     * Neighbors that have a proposed correction themselves are evaluated at that elevation;
+     * neighbors without ground contact are ignored as their elevation is meaningless here.
+     */
+    private boolean steepensIncidentEdges(int node, double newZ, NodeAccess nodeAccess, EdgeExplorer explorer,
+                                          IntDoubleHashMap newEles, BitSet groundTouching) {
+        double obs = nodeAccess.getEle(node);
+        double maxSlopeBefore = 0, maxSlopeAfter = 0;
+        EdgeIterator it = explorer.setBaseNode(node);
+        while (it.next()) {
+            double dist = it.getDistance();
+            if (dist < 1) continue;
+            int adj = it.getAdjNode();
+            if (!groundTouching.get(adj)) continue;
+            double adjObs = nodeAccess.getEle(adj);
+            double adjNew = newEles.getOrDefault(adj, adjObs);
+            maxSlopeBefore = Math.max(maxSlopeBefore, Math.abs(adjObs - obs) / dist);
+            maxSlopeAfter = Math.max(maxSlopeAfter, Math.abs(adjNew - newZ) / dist);
+        }
+        return maxSlopeAfter > maxSlopeBefore;
     }
 
     /**

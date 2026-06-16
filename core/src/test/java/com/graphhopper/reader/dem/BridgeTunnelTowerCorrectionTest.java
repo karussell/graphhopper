@@ -170,6 +170,111 @@ public class BridgeTunnelTowerCorrectionTest {
         assertEquals(100, na.getEle(4), 0.5);
     }
 
+    /** A short bridge at the bottom of a real road gradient (B115 Vordernberger Straße,
+     *  Eisenerz: the road descends at ~11% to a 26 m bridge over a stream). The DEM is
+     *  self-consistent, but all Dijkstra samples lie uphill on one side of each tower, so
+     *  the IDW would lift the towers by several meters and turn the flat deck into a
+     *  >15% spike (which made racingbike avoid the bridge). Such a correction increases
+     *  the steepest incident gradient and must be rejected. */
+    @Test
+    public void doesNotLiftTowerAtTheBottomOfARealRoadGradient() {
+        NodeAccess na = graph.getNodeAccess();
+        // real-world elevations of the B115 case
+        na.setNode(0, 0, 0, 801.16); // ground, road keeps climbing
+        na.setNode(1, 1, 0, 799.81); // ground
+        na.setNode(2, 2, 0, 796.05); // bridge tower at the bottom of the descent
+        na.setNode(3, 3, 0, 795.44); // bridge tower
+        na.setNode(4, 4, 0, 796.58); // ground
+        na.setNode(5, 5, 0, 796.60); // ground
+
+        GHUtility.setSpeed(60, 60, accessEnc, speedEnc,
+                graph.edge(0, 1).setDistance(15).set(roadEnvEnc, ROAD),
+                graph.edge(1, 2).setDistance(35).set(roadEnvEnc, ROAD),
+                graph.edge(2, 3).setDistance(26).set(roadEnvEnc, BRIDGE),
+                graph.edge(3, 4).setDistance(35).set(roadEnvEnc, ROAD),
+                graph.edge(4, 5).setDistance(15).set(roadEnvEnc, ROAD));
+
+        new BridgeTunnelTowerCorrection(graph, roadEnvEnc).execute();
+
+        // Without the steepening guard the IDW of the one-sided uphill samples (~800.1)
+        // would replace tower 2 and create a ~16% deck slope where the DEM says -2.3%.
+        assertEquals(796.05, na.getEle(2), 0.1);
+        // Tower 3 may still be nudged by the IDW (its surroundings are almost level), but the
+        // deck must stay gentle.
+        assertEquals(Math.abs(na.getEle(2) - na.getEle(3)) / 26, 0, 0.05);
+        // Ground untouched (delta only due to elevation storage precision).
+        assertEquals(799.81, na.getEle(1), 1e-3);
+        assertEquals(796.58, na.getEle(4), 1e-3);
+    }
+
+    /** A viaduct over a valley where BOTH towers sit in the valley DEM (Klausenbachviadukt,
+     *  Lenzkirch: 47.3 m deck, towers ~8/11 m too low). Each tower's correction alone would
+     *  steepen the deck against the other tower's old elevation, but lifted together the deck
+     *  flattens (10.3% -> ~1%) and both ramps drop from 18.9%/32.2% to ~0%. The steepening
+     *  guard must evaluate the towers' proposed elevations jointly and apply both. */
+    @Test
+    public void liftsBothViaductTowersTogether() {
+        NodeAccess na = graph.getNodeAccess();
+        // real-world elevations of the Klausenbachviadukt case
+        na.setNode(0, 0, 0, 807.50); // ground
+        na.setNode(1, 1, 0, 807.28); // ground
+        na.setNode(2, 2, 0, 799.39); // viaduct tower, valley DEM (too low)
+        na.setNode(3, 3, 0, 794.50); // viaduct tower, valley DEM (too low)
+        na.setNode(4, 4, 0, 805.87); // ground
+        na.setNode(5, 5, 0, 806.00); // ground
+
+        GHUtility.setSpeed(60, 60, accessEnc, speedEnc,
+                graph.edge(0, 1).setDistance(15).set(roadEnvEnc, ROAD),
+                graph.edge(1, 2).setDistance(42).set(roadEnvEnc, ROAD),
+                graph.edge(2, 3).setDistance(47).set(roadEnvEnc, BRIDGE),
+                graph.edge(3, 4).setDistance(35).set(roadEnvEnc, ROAD),
+                graph.edge(4, 5).setDistance(15).set(roadEnvEnc, ROAD));
+
+        new BridgeTunnelTowerCorrection(graph, roadEnvEnc).execute();
+
+        // Both towers lifted to the surrounding road level.
+        assertEquals(807.3, na.getEle(2), 0.5);
+        assertEquals(805.9, na.getEle(3), 0.5);
+        // The deck is now nearly level instead of dropping 4.9 m into the valley.
+        assertEquals(Math.abs(na.getEle(2) - na.getEle(3)) / 47, 0.03, 0.03);
+    }
+
+    /** Like {@link #liftsBothViaductTowersTogether()}, but the deck consists of THREE edges
+     *  (common when a long bridge is split into several OSM ways), so there are two inner
+     *  towers. Inner towers are not corrected here (no road samples) and are re-interpolated
+     *  between the outer towers by EdgeElevationInterpolator afterwards — so their stale
+     *  valley DEM must not make the steepening guard reject the outer towers' lift. */
+    @Test
+    public void liftsOuterTowersOfMultiEdgeViaduct() {
+        NodeAccess na = graph.getNodeAccess();
+        na.setNode(0, 0, 0, 807.50); // ground
+        na.setNode(1, 1, 0, 807.28); // ground
+        na.setNode(2, 2, 0, 799.39); // outer viaduct tower, valley DEM (too low)
+        na.setNode(3, 3, 0, 785.00); // inner viaduct tower, deep valley DEM
+        na.setNode(4, 4, 0, 786.00); // inner viaduct tower, deep valley DEM
+        na.setNode(5, 5, 0, 794.50); // outer viaduct tower, valley DEM (too low)
+        na.setNode(6, 6, 0, 805.87); // ground
+        na.setNode(7, 7, 0, 806.00); // ground
+
+        GHUtility.setSpeed(60, 60, accessEnc, speedEnc,
+                graph.edge(0, 1).setDistance(15).set(roadEnvEnc, ROAD),
+                graph.edge(1, 2).setDistance(42).set(roadEnvEnc, ROAD),
+                graph.edge(2, 3).setDistance(30).set(roadEnvEnc, BRIDGE),
+                graph.edge(3, 4).setDistance(30).set(roadEnvEnc, BRIDGE),
+                graph.edge(4, 5).setDistance(30).set(roadEnvEnc, BRIDGE),
+                graph.edge(5, 6).setDistance(35).set(roadEnvEnc, ROAD),
+                graph.edge(6, 7).setDistance(15).set(roadEnvEnc, ROAD));
+
+        new BridgeTunnelTowerCorrection(graph, roadEnvEnc).execute();
+
+        // Outer towers lifted to the surrounding road level, inner towers untouched
+        // (EdgeElevationInterpolator interpolates them from the outers afterwards).
+        assertEquals(807.3, na.getEle(2), 0.5);
+        assertEquals(805.9, na.getEle(5), 0.5);
+        assertEquals(785.0, na.getEle(3), 0.5);
+        assertEquals(786.0, na.getEle(4), 0.5);
+    }
+
     /** Tower with fewer than MIN_ROAD_SAMPLES pure-ground neighbours (deep inside a
      *  combined structure chain) is left at its DEM value — this is the
      *  tunnel→bridge→tunnel boundary case. */
