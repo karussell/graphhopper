@@ -19,12 +19,7 @@ package com.graphhopper.routing.lm;
 
 import com.carrotsearch.hppc.IntArrayList;
 import com.carrotsearch.hppc.IntHashSet;
-import com.carrotsearch.hppc.IntObjectMap;
-import com.carrotsearch.hppc.predicates.IntObjectPredicate;
-import com.carrotsearch.hppc.procedures.IntObjectProcedure;
 import com.graphhopper.coll.MapEntry;
-import com.graphhopper.routing.DijkstraBidirectionRef;
-import com.graphhopper.routing.SPTEntry;
 import com.graphhopper.routing.ev.BooleanEncodedValue;
 import com.graphhopper.routing.ev.EncodedValueLookup;
 import com.graphhopper.routing.ev.Subnetwork;
@@ -34,12 +29,12 @@ import com.graphhopper.routing.subnetwork.TarjanSCC.ConnectedComponents;
 import com.graphhopper.routing.util.AllEdgesIterator;
 import com.graphhopper.routing.util.AreaIndex;
 import com.graphhopper.routing.util.EdgeFilter;
-import com.graphhopper.routing.util.TraversalMode;
 import com.graphhopper.routing.weighting.AbstractAdjustedWeighting;
 import com.graphhopper.routing.weighting.Weighting;
 import com.graphhopper.storage.*;
+import com.graphhopper.util.EdgeExplorer;
+import com.graphhopper.util.EdgeIterator;
 import com.graphhopper.util.EdgeIteratorState;
-import com.graphhopper.util.GHUtility;
 import com.graphhopper.util.Helper;
 import com.graphhopper.util.StopWatch;
 import com.graphhopper.util.exceptions.ConnectionNotFoundException;
@@ -48,8 +43,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * This class stores the landmark nodes and the weights from and to all other nodes in every
@@ -87,7 +80,7 @@ public class LandmarkStorage {
     private final Weighting weighting;
     private final LMConfig lmConfig;
     private Weighting lmSelectionWeighting;
-    private final TraversalMode traversalMode;
+    private final Weighting defaultSelectionWeighting;
     private boolean initialized;
     private int minimumNodes;
     private final SubnetworkStorage subnetworkStorage;
@@ -110,7 +103,7 @@ public class LandmarkStorage {
             throw new IllegalArgumentException("Landmark preparation cannot be used with weightings returning turn costs, because this can lead to wrong results during the (node-based) landmark calculation, see #1960");
         }
         // allowing arbitrary weighting is too dangerous
-        this.lmSelectionWeighting = new AbstractAdjustedWeighting(weighting) {
+        this.lmSelectionWeighting = this.defaultSelectionWeighting = new AbstractAdjustedWeighting(weighting) {
             @Override
             public double calcEdgeWeight(EdgeIteratorState edge, boolean reverse) {
                 // make accessibility of shortest identical to the provided weighting to avoid problems like shown in testWeightingConsistence
@@ -128,10 +121,6 @@ public class LandmarkStorage {
             }
         };
 
-        // Edge based is not really necessary because when adding turn costs while routing we can still
-        // use the node based traversal as this is a smaller weight approximation and will still produce correct results
-        // In this sense its even 'better' to use node-based.
-        this.traversalMode = TraversalMode.NODE_BASED;
         this.landmarkWeightDA = dir.create("landmarks_" + lmConfig.getName());
 
         this.landmarks = landmarks;
@@ -269,7 +258,10 @@ public class LandmarkStorage {
         }
 
         EdgeFilter accessFilter = edge -> !edge.get(edgeInSubnetworkEnc) && !blockedEdges.contains(edge.getEdge());
-        EdgeFilter tarjanFilter = edge -> accessFilter.accept(edge) && Double.isFinite(weighting.calcEdgeWeight(edge, false));
+        double[] edgeWeights = calcEdgeWeights(weighting, accessFilter);
+        LandmarkExplorer explorer = new LandmarkExplorer(edgeWeights,
+                lmSelectionWeighting == defaultSelectionWeighting ? null : calcEdgeWeights(lmSelectionWeighting, accessFilter));
+        EdgeFilter tarjanFilter = edge -> Double.isFinite(edgeWeights[edge.getEdgeKey()]);
 
         StopWatch sw = new StopWatch().start();
         ConnectedComponents graphComponents = TarjanSCC.findComponents(graph, tarjanFilter, true);
@@ -284,7 +276,7 @@ public class LandmarkStorage {
             // see estimateMaxWeight. If we pick the distance too big for small areas this could lead to (slightly)
             // suboptimal routes as there will be too big rounding errors. But picking it too small is bad for performance
             // e.g. for Germany at least 1500km is very important otherwise speed is at least twice as slow e.g. for 1000km
-            double maxWeight = estimateMaxWeight(graphComponents.getComponents(), accessFilter);
+            double maxWeight = estimateMaxWeight(graphComponents.getComponents(), explorer);
             setMaximumWeight(maxWeight);
             additionalInfo = ", maxWeight:" + maxWeight + " from quick estimation";
         }
@@ -312,7 +304,7 @@ public class LandmarkStorage {
                                 + ", " + Helper.getMemInfo() + ((areaIndex == null) ? "" : " area:" + areaIndex.query(p.lat, p.lon)));
                     }
 
-                    if (createLandmarksForSubnetwork(nextStartNode, subnetworks, accessFilter))
+                    if (createLandmarksForSubnetwork(nextStartNode, subnetworks, explorer))
                         break;
                 }
             }
@@ -352,9 +344,23 @@ public class LandmarkStorage {
     }
 
     /**
+     * @return the weight per edge key (reverse direction = odd key) with the access filter folded in, i.e. infinity if not accessible
+     */
+    private double[] calcEdgeWeights(Weighting weighting, EdgeFilter accessFilter) {
+        double[] edgeWeights = new double[graph.getEdgeKeys()];
+        AllEdgesIterator iter = graph.getAllEdges();
+        while (iter.next()) {
+            boolean accept = accessFilter.accept(iter);
+            edgeWeights[iter.getEdgeKey()] = accept ? weighting.calcEdgeWeight(iter, false) : Double.POSITIVE_INFINITY;
+            edgeWeights[iter.getReverseEdgeKey()] = accept ? weighting.calcEdgeWeight(iter, true) : Double.POSITIVE_INFINITY;
+        }
+        return edgeWeights;
+    }
+
+    /**
      * This method returns the maximum weight for the graph starting from the landmarks
      */
-    private double estimateMaxWeight(List<IntArrayList> graphComponents, EdgeFilter accessFilter) {
+    private double estimateMaxWeight(List<IntArrayList> graphComponents, LandmarkExplorer explorer) {
         double maxWeight = 0;
         int searchedSubnetworks = 0;
         Random random = new Random(0);
@@ -371,20 +377,17 @@ public class LandmarkStorage {
             for (int retry = 0; retry < maxRetries; retry++) {
                 int index = random.nextInt(subnetworkIds.size());
                 int nextStartNode = subnetworkIds.get(index);
-                LandmarkExplorer explorer = findLandmarks(tmpLandmarkNodeIds, nextStartNode, accessFilter, "estimate " + index);
-                if (explorer.getFromCount() < minimumNodes) {
+                int count = findLandmarks(explorer, tmpLandmarkNodeIds, nextStartNode, "estimate " + index);
+                if (count < minimumNodes) {
                     LOGGER.error("method findLandmarks for " + createPoint(graph, nextStartNode) + " (" + nextStartNode + ")"
-                            + " resulted in too few visited nodes: " + explorer.getFromCount() + " vs expected minimum " + minimumNodes + ", see #2256");
+                            + " resulted in too few visited nodes: " + count + " vs expected minimum " + minimumNodes + ", see #2256");
                     continue;
                 }
 
                 // starting
-                for (int lmIdx = 0; lmIdx < tmpLandmarkNodeIds.length; lmIdx++) {
-                    int lmNodeId = tmpLandmarkNodeIds[lmIdx];
-                    explorer = new LandmarkExplorer(graph, this, weighting, traversalMode, accessFilter, false);
-                    explorer.setStartNode(lmNodeId);
-                    explorer.runAlgo();
-                    maxWeight = Math.max(maxWeight, explorer.getLastEntry().weight);
+                for (int lmNodeId : tmpLandmarkNodeIds) {
+                    explorer.run(false, false, lmNodeId);
+                    maxWeight = Math.max(maxWeight, explorer.getMaxWeight());
                 }
                 break;
             }
@@ -403,7 +406,7 @@ public class LandmarkStorage {
      *
      * @return landmark mapping
      */
-    private boolean createLandmarksForSubnetwork(final int startNode, final byte[] subnetworks, EdgeFilter accessFilter) {
+    private boolean createLandmarksForSubnetwork(final int startNode, final byte[] subnetworks, LandmarkExplorer explorer) {
         final int subnetworkId = landmarkIDs.size();
         int[] tmpLandmarkNodeIds = new int[landmarks];
         int logOffset = Math.max(1, landmarks / 2);
@@ -434,14 +437,14 @@ public class LandmarkStorage {
         if (pickedPrecalculatedLandmarks) {
             LOGGER.info("Picked " + tmpLandmarkNodeIds.length + " landmark suggestions, skip finding landmarks");
         } else {
-            LandmarkExplorer explorer = findLandmarks(tmpLandmarkNodeIds, startNode, accessFilter, "create");
-            if (explorer.getFromCount() < minimumNodes) {
+            int count = findLandmarks(explorer, tmpLandmarkNodeIds, startNode, "create");
+            if (count < minimumNodes) {
                 // too small subnetworks are initialized with special id==0
                 explorer.setSubnetworks(subnetworks, UNCLEAR_SUBNETWORK);
                 return false;
             }
             if (logDetails)
-                LOGGER.info("Finished searching landmarks for subnetwork " + subnetworkId + " of size " + explorer.getVisitedNodes());
+                LOGGER.info("Finished searching landmarks for subnetwork " + subnetworkId + " of size " + count);
         }
 
         // 2) calculate weights for all landmarks -> 'from' and 'to' weight
@@ -450,10 +453,8 @@ public class LandmarkStorage {
                 throw new RuntimeException("Thread was interrupted for landmark " + lmIdx);
             }
             int lmNodeId = tmpLandmarkNodeIds[lmIdx];
-            LandmarkExplorer explorer = new LandmarkExplorer(graph, this, weighting, traversalMode, accessFilter, false);
-            explorer.setStartNode(lmNodeId);
-            explorer.runAlgo();
-            explorer.initLandmarkWeights(lmIdx, lmNodeId, LM_ROW_LENGTH, FROM_OFFSET);
+            explorer.run(false, false, lmNodeId);
+            explorer.initLandmarkWeights(lmIdx, lmNodeId, FROM_OFFSET);
 
             // set subnetwork id to all explored nodes, but do this only for the first landmark
             if (lmIdx == 0) {
@@ -461,10 +462,8 @@ public class LandmarkStorage {
                     return false;
             }
 
-            explorer = new LandmarkExplorer(graph, this, weighting, traversalMode, accessFilter, true);
-            explorer.setStartNode(lmNodeId);
-            explorer.runAlgo();
-            explorer.initLandmarkWeights(lmIdx, lmNodeId, LM_ROW_LENGTH, TO_OFFSET);
+            explorer.run(true, false, lmNodeId);
+            explorer.initLandmarkWeights(lmIdx, lmNodeId, TO_OFFSET);
 
             if (lmIdx == 0) {
                 if (explorer.setSubnetworks(subnetworks, subnetworkId))
@@ -731,32 +730,28 @@ public class LandmarkStorage {
         return graph.getNodes();
     }
 
-    private LandmarkExplorer findLandmarks(int[] landmarkNodeIdsToReturn, int startNode, EdgeFilter accessFilter, String info) {
+    /**
+     * @return the number of nodes reached by the last exploration
+     */
+    private int findLandmarks(LandmarkExplorer explorer, int[] landmarkNodeIdsToReturn, int startNode, String info) {
         int logOffset = Math.max(1, landmarkNodeIdsToReturn.length / 2);
         // 1a) pick landmarks via special weighting for a better geographical spreading
-        Weighting initWeighting = lmSelectionWeighting;
-        LandmarkExplorer explorer = new LandmarkExplorer(graph, this, initWeighting, traversalMode, accessFilter, false);
-        explorer.setStartNode(startNode);
-        explorer.runAlgo();
+        explorer.run(false, true, startNode);
 
-        if (explorer.getFromCount() >= minimumNodes) {
+        if (explorer.getReachedCount() >= minimumNodes) {
             // 1b) we have one landmark, now determine the other landmarks
-            landmarkNodeIdsToReturn[0] = explorer.getLastEntry().adjNode;
+            landmarkNodeIdsToReturn[0] = explorer.getLastNode();
             for (int lmIdx = 0; lmIdx < landmarkNodeIdsToReturn.length - 1; lmIdx++) {
-                explorer = new LandmarkExplorer(graph, this, initWeighting, traversalMode, accessFilter, false);
                 // set all current landmarks as start so that the next getLastNode is hopefully a "far away" node
-                for (int j = 0; j < lmIdx + 1; j++) {
-                    explorer.setStartNode(landmarkNodeIdsToReturn[j]);
-                }
-                explorer.runAlgo();
-                landmarkNodeIdsToReturn[lmIdx + 1] = explorer.getLastEntry().adjNode;
+                explorer.run(false, true, Arrays.copyOf(landmarkNodeIdsToReturn, lmIdx + 1));
+                landmarkNodeIdsToReturn[lmIdx + 1] = explorer.getLastNode();
                 if (logDetails && lmIdx % logOffset == 0)
-                    LOGGER.info("Finding landmarks [" + lmConfig + "] in network [" + explorer.getVisitedNodes() + "] for " + info + ". "
+                    LOGGER.info("Finding landmarks [" + lmConfig + "] in network [" + explorer.getReachedCount() + "] for " + info + ". "
                             + "Start node:" + startNode + " (" + createPoint(graph, startNode) + ")"
                             + "Progress " + (int) (100.0 * lmIdx / landmarkNodeIdsToReturn.length) + "%, " + Helper.getMemInfo());
             }
         }
-        return explorer;
+        return explorer.getReachedCount();
     }
 
     /**
@@ -767,116 +762,147 @@ public class LandmarkStorage {
     }
 
     /**
-     * This class is used to calculate landmark location (equally distributed).
-     * It derives from DijkstraBidirectionRef, but is only used as forward or backward search.
+     * One-to-all Dijkstra on plain arrays (no shortest path tree) reused for all landmark explorations. Node weights are
+     * reset via the list of reached nodes, edge weights come from the precomputed per-edge-key arrays. The heap uses the
+     * sift rules of java.util.PriorityQueue including lazily deleted entries, as the poll order among equal weights
+     * determines the last i.e. farthest node.
      */
-    private static class LandmarkExplorer extends DijkstraBidirectionRef {
-        private EdgeFilter accessFilter;
-        private final boolean reverse;
-        private final LandmarkStorage lms;
-        private SPTEntry lastEntry;
+    private class LandmarkExplorer {
+        private final double[] edgeWeights, selectionWeights;
+        private final double[] weights = new double[graph.getNodes()];
+        private final IntArrayList reached = new IntArrayList();
+        private final EdgeExplorer edgeExplorer = graph.createEdgeExplorer();
+        private int[] heapNodes = new int[1024];
+        private double[] heapKeys = new double[1024];
+        private int heapSize, lastNode;
 
-        public LandmarkExplorer(Graph g, LandmarkStorage lms, Weighting weighting, TraversalMode tMode, EdgeFilter accessFilter, boolean reverse) {
-            super(g, weighting, tMode);
-            this.accessFilter = accessFilter;
-            this.lms = lms;
-            this.reverse = reverse;
-            // set one of the bi directions as already finished
-            if (reverse)
-                finishedFrom = true;
-            else
-                finishedTo = true;
-
-            // no path should be calculated
-            setUpdateBestPath(false);
+        /**
+         * @param selectionWeights weights of a custom lmSelectionWeighting or null for the default "1 if accessible"
+         */
+        LandmarkExplorer(double[] edgeWeights, double[] selectionWeights) {
+            this.edgeWeights = edgeWeights;
+            this.selectionWeights = selectionWeights;
+            Arrays.fill(weights, Double.POSITIVE_INFINITY);
         }
 
-        public void setStartNode(int startNode) {
-            if (reverse)
-                initTo(startNode, 0);
-            else
-                initFrom(startNode, 0);
-        }
-
-        @Override
-        protected double calcWeight(EdgeIteratorState iter, SPTEntry currEdge, boolean reverse) {
-            if (!accessFilter.accept(iter))
-                return Double.POSITIVE_INFINITY;
-            return GHUtility.calcWeightWithTurnWeight(weighting, iter, reverse, currEdge.edge) + currEdge.getWeightOfVisitedPath();
-        }
-
-        int getFromCount() {
-            return bestWeightMapFrom.size();
-        }
-
-        public void runAlgo() {
-            super.runAlgo();
-        }
-
-        SPTEntry getLastEntry() {
-            if (!finished())
-                throw new IllegalStateException("Cannot get max weight if not yet finished");
-            return lastEntry;
-        }
-
-        @Override
-        public boolean finished() {
-            if (reverse) {
-                lastEntry = currTo;
-                return finishedTo;
-            } else {
-                lastEntry = currFrom;
-                return finishedFrom;
+        void run(boolean reverse, boolean selection, int... startNodes) {
+            for (int i = 0; i < reached.size(); i++)
+                weights[reached.get(i)] = Double.POSITIVE_INFINITY;
+            reached.clear();
+            heapSize = 0;
+            for (int node : startNodes) {
+                if (weights[node] == Double.POSITIVE_INFINITY)
+                    reached.add(node);
+                weights[node] = 0;
+                push(node, 0);
+            }
+            double[] w = selection && selectionWeights != null ? selectionWeights : edgeWeights;
+            boolean unit = selection && selectionWeights == null;
+            while (heapSize > 0) {
+                double key = heapKeys[1];
+                int node = poll();
+                if (key > weights[node])
+                    continue; // lazily deleted entry
+                lastNode = node;
+                EdgeIterator iter = edgeExplorer.setBaseNode(node);
+                while (iter.next()) {
+                    double edgeWeight = w[reverse ? iter.getReverseEdgeKey() : iter.getEdgeKey()];
+                    if (unit)
+                        edgeWeight = edgeWeight >= Double.MAX_VALUE ? Double.POSITIVE_INFINITY : 1;
+                    double weight = key + edgeWeight;
+                    int adj = iter.getAdjNode();
+                    if (weight < weights[adj]) {
+                        if (weights[adj] == Double.POSITIVE_INFINITY)
+                            reached.add(adj);
+                        weights[adj] = weight;
+                        push(adj, weight);
+                    }
+                }
             }
         }
 
-        public boolean setSubnetworks(final byte[] subnetworks, final int subnetworkId) {
+        private void push(int node, double key) {
+            if (++heapSize == heapNodes.length) {
+                heapNodes = Arrays.copyOf(heapNodes, heapSize * 2);
+                heapKeys = Arrays.copyOf(heapKeys, heapSize * 2);
+            }
+            int i = heapSize;
+            for (; i > 1 && key < heapKeys[i >> 1]; i >>= 1) {
+                heapNodes[i] = heapNodes[i >> 1];
+                heapKeys[i] = heapKeys[i >> 1];
+            }
+            heapNodes[i] = node;
+            heapKeys[i] = key;
+        }
+
+        private int poll() {
+            int result = heapNodes[1];
+            int node = heapNodes[heapSize];
+            double key = heapKeys[heapSize--];
+            int i = 1;
+            for (int child; (child = i << 1) <= heapSize; i = child) {
+                if (child < heapSize && heapKeys[child + 1] < heapKeys[child])
+                    child++;
+                if (heapKeys[child] >= key)
+                    break;
+                heapNodes[i] = heapNodes[child];
+                heapKeys[i] = heapKeys[child];
+            }
+            heapNodes[i] = node;
+            heapKeys[i] = key;
+            return result;
+        }
+
+        int getReachedCount() {
+            return reached.size();
+        }
+
+        /**
+         * @return the last settled i.e. farthest node
+         */
+        int getLastNode() {
+            return lastNode;
+        }
+
+        double getMaxWeight() {
+            return weights[lastNode];
+        }
+
+        boolean setSubnetworks(byte[] subnetworks, int subnetworkId) {
             if (subnetworkId > 127)
                 throw new IllegalStateException("Too many subnetworks " + subnetworkId);
 
-            final AtomicBoolean failed = new AtomicBoolean(false);
-            IntObjectMap<SPTEntry> map = reverse ? bestWeightMapTo : bestWeightMapFrom;
-            map.forEach(new IntObjectPredicate<SPTEntry>() {
-                @Override
-                public boolean apply(int nodeId, SPTEntry value) {
-                    int sn = subnetworks[nodeId];
-                    if (sn != subnetworkId) {
-                        if (sn != UNSET_SUBNETWORK && sn != UNCLEAR_SUBNETWORK) {
-                            // this is ugly but can happen in real world, see testWithOnewaySubnetworks
-                            LOGGER.error("subnetworkId for node " + nodeId
-                                    + " (" + createPoint(graph, nodeId) + ") already set (" + sn + "). " + "Cannot change to " + subnetworkId);
-
-                            failed.set(true);
-                            return false;
-                        }
-
-                        subnetworks[nodeId] = (byte) subnetworkId;
-                    }
+            for (int i = 0; i < reached.size(); i++) {
+                int nodeId = reached.get(i);
+                int sn = subnetworks[nodeId];
+                if (sn == subnetworkId)
+                    continue;
+                if (sn != UNSET_SUBNETWORK && sn != UNCLEAR_SUBNETWORK) {
+                    // this is ugly but can happen in real world, see testWithOnewaySubnetworks
+                    LOGGER.error("subnetworkId for node " + nodeId
+                            + " (" + createPoint(graph, nodeId) + ") already set (" + sn + "). " + "Cannot change to " + subnetworkId);
                     return true;
                 }
-            });
-            return failed.get();
+                subnetworks[nodeId] = (byte) subnetworkId;
+            }
+            return false;
         }
 
-        public void initLandmarkWeights(final int lmIdx, int lmNodeId, final long rowSize, final int offset) {
-            IntObjectMap<SPTEntry> map = reverse ? bestWeightMapTo : bestWeightMapFrom;
-            final AtomicInteger maxedout = new AtomicInteger(0);
-            final Map.Entry<Double, Double> finalMaxWeight = new MapEntry<>(0d, 0d);
-
-            map.forEach(new IntObjectProcedure<SPTEntry>() {
-                @Override
-                public void apply(int nodeId, SPTEntry b) {
-                    if (!lms.setWeight(nodeId * rowSize + lmIdx * 4 + offset, b.weight)) {
-                        maxedout.incrementAndGet();
-                        finalMaxWeight.setValue(Math.max(b.weight, finalMaxWeight.getValue()));
-                    }
+        void initLandmarkWeights(int lmIdx, int lmNodeId, int offset) {
+            int maxedout = 0;
+            double finalMaxWeight = 0;
+            for (int i = 0; i < reached.size(); i++) {
+                int nodeId = reached.get(i);
+                if (!setWeight(nodeId * LM_ROW_LENGTH + lmIdx * 4 + offset, weights[nodeId])) {
+                    maxedout++;
+                    finalMaxWeight = Math.max(weights[nodeId], finalMaxWeight);
                 }
-            });
+            }
 
-            if ((double) maxedout.get() / map.size() > 0.1) {
-                LOGGER.warn("landmark " + lmIdx + " (" + nodeAccess.getLat(lmNodeId) + "," + nodeAccess.getLon(lmNodeId) + "): " +
-                        "too many weights were maxed out (" + maxedout.get() + "/" + map.size() + "). Use a bigger factor than " + lms.factor
-                        + ". For example use maximum_lm_weight: " + finalMaxWeight.getValue() * 1.2 + " in your LM profile definition");
+            if ((double) maxedout / reached.size() > 0.1) {
+                LOGGER.warn("landmark " + lmIdx + " (" + na.getLat(lmNodeId) + "," + na.getLon(lmNodeId) + "): " +
+                        "too many weights were maxed out (" + maxedout + "/" + reached.size() + "). Use a bigger factor than " + factor
+                        + ". For example use maximum_lm_weight: " + finalMaxWeight * 1.2 + " in your LM profile definition");
             }
         }
     }
