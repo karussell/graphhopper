@@ -24,19 +24,53 @@ import com.graphhopper.routing.ev.DecimalEncodedValue;
 import com.graphhopper.routing.ev.DecimalEncodedValueImpl;
 import com.graphhopper.routing.ev.Subnetwork;
 import com.graphhopper.routing.ev.TurnCost;
+import com.graphhopper.routing.querygraph.QueryGraph;
+import com.graphhopper.routing.util.EdgeFilter;
 import com.graphhopper.routing.util.EncodingManager;
 import com.graphhopper.routing.util.TraversalMode;
 import com.graphhopper.routing.weighting.*;
 import com.graphhopper.storage.*;
+import com.graphhopper.storage.index.LocationIndexTree;
+import com.graphhopper.storage.index.Snap;
 import com.graphhopper.util.EdgeIterator;
 import com.graphhopper.util.RandomGraph;
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class LMApproximatorTest {
+
+    @Test
+    public void reverseApproximationWithAsymmetricSnappedEdge() {
+        Directory dir = new GHDirectory("", DAType.RAM);
+        DecimalEncodedValue speedEnc = new DecimalEncodedValueImpl("speed", 5, 5, true);
+        EncodingManager encodingManager = new EncodingManager.Builder().add(speedEnc).add(Subnetwork.create("car")).build();
+        BaseGraph graph = new BaseGraph.Builder(encodingManager).setDir(dir).create();
+        // 0-1-2-3, edge 1-2 is fast towards 2 but slow towards 1
+        for (int i = 0; i < 4; i++)
+            graph.getNodeAccess().setNode(i, 49.0, 9.0 + 0.01 * i);
+        graph.edge(0, 1).setDistance(1000).set(speedEnc, 60, 60);
+        graph.edge(1, 2).setDistance(1000).set(speedEnc, 60, 5);
+        graph.edge(2, 3).setDistance(1000).set(speedEnc, 60, 60);
+        Weighting weighting = new SpeedWeighting(speedEnc);
+        PrepareLandmarks lm = new PrepareLandmarks(dir, graph, encodingManager, new LMConfig("car", weighting), 2);
+        lm.setMaximumWeight(10000);
+        lm.doWork();
+
+        Snap snap = new LocationIndexTree(graph, dir).prepareIndex().findClosest(49.0, 9.015, EdgeFilter.ALL_EDGES);
+        QueryGraph queryGraph = QueryGraph.create(graph, snap);
+        int s = snap.getClosestNode();
+        Weighting qgWeighting = queryGraph.wrapWeighting(weighting);
+        // the reverse approximator estimates the weight from s to v, so it must correct with the weight from the tower node to s
+        WeightApproximator reverse = new LMApproximator(queryGraph, qgWeighting, qgWeighting, lm.getLandmarkStorage(), 2, true);
+        reverse.setTo(s);
+        double real = new Dijkstra(queryGraph, qgWeighting, TraversalMode.NODE_BASED).calcPath(s, 1).getWeight();
+        assertTrue(reverse.approximate(1) <= real, reverse.approximate(1) + " > " + real);
+    }
 
     @RepeatedTest(value = 10)
     public void randomGraph() {

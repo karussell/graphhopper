@@ -17,16 +17,19 @@
  */
 package com.graphhopper.routing.lm;
 
-import com.graphhopper.routing.Dijkstra;
+import com.carrotsearch.hppc.IntHashSet;
 import com.graphhopper.routing.querygraph.QueryGraph;
-import com.graphhopper.routing.util.TraversalMode;
 import com.graphhopper.routing.weighting.BeelineWeightApproximator;
 import com.graphhopper.routing.weighting.QueryGraphWeighting;
 import com.graphhopper.routing.weighting.WeightApproximator;
 import com.graphhopper.routing.weighting.Weighting;
 import com.graphhopper.storage.Graph;
+import com.graphhopper.util.EdgeExplorer;
+import com.graphhopper.util.EdgeIterator;
 
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.PriorityQueue;
 
 /**
  * This class is a weight approximation based on precalculated landmarks.
@@ -190,21 +193,29 @@ public class LMApproximator implements WeightApproximator {
     }
 
     private void findClosestRealNode(int t) {
-        Dijkstra dijkstra = new Dijkstra(graph, lmWeighting, TraversalMode.NODE_BASED) {
-            @Override
-            protected boolean finished() {
-                towerNodeNextToT = currEdge.adjNode;
-                weightFromTToTowerNode = currEdge.weight;
-                return currEdge.adjNode < maxBaseNodes;
+        // for the forward approximator we need the weight from t to the tower node, but for the reverse approximator
+        // the weight from the tower node to t, otherwise the approximation is no longer an underestimate for graphs
+        // with one-way (virtual) edges
+        PriorityQueue<double[]> heap = new PriorityQueue<>(Comparator.comparingDouble(a -> a[1]));
+        IntHashSet settled = new IntHashSet(2);
+        EdgeExplorer explorer = graph.createEdgeExplorer();
+        heap.add(new double[]{t, 0});
+        while (!heap.isEmpty()) {
+            double[] curr = heap.poll();
+            int node = (int) curr[0];
+            if (!settled.add(node))
+                continue;
+            towerNodeNextToT = node;
+            weightFromTToTowerNode = curr[1];
+            if (node < maxBaseNodes)
+                return;
+            EdgeIterator iter = explorer.setBaseNode(node);
+            while (iter.next()) {
+                double w = lmWeighting.calcEdgeWeight(iter, reverse);
+                if (!Double.isInfinite(w))
+                    heap.add(new double[]{iter.getAdjNode(), curr[1] + w});
             }
-
-            // We only expect a very short search
-            @Override
-            protected void initCollections(int size) {
-                super.initCollections(2);
-            }
-        };
-        dijkstra.calcPath(t, -1);
+        }
     }
 
     @Override
