@@ -168,6 +168,9 @@ public class PMTilesElevationProvider implements ElevationProvider {
         this.zoom = preferredZoom > 0 ? preferredZoom : Math.min(reader.header.maxZoom, 11);
         if (this.zoom < 1)
             throw new IllegalArgumentException("Zoom level must be at least 1, got " + this.zoom);
+        if (this.zoom < reader.header.minZoom || this.zoom > reader.header.maxZoom)
+            throw new IllegalArgumentException("Zoom level " + this.zoom + " is not contained in " + pmFileStr
+                    + ", which covers zoom levels " + reader.header.minZoom + " to " + reader.header.maxZoom);
         this.hilbertBase = PMTilesReader.hilbertBase(zoom);
         this.n = 1 << zoom;
 
@@ -218,7 +221,7 @@ public class PMTilesElevationProvider implements ElevationProvider {
         return hilbertBase + PMTilesReader.xyToHilbertD(zoom, x, y);
     }
 
-    private double sampleElevation(double lat, double lon) throws IOException {
+    private double sampleElevation(double lat, double lon) {
         double xTileD = (lon + 180.0) / 360.0 * n;
         double latRad = Math.toRadians(lat);
         double yTileD = (1.0 - Math.log(Math.tan(latRad) + 1.0 / Math.cos(latRad)) / Math.PI) / 2.0 * n;
@@ -255,40 +258,39 @@ public class PMTilesElevationProvider implements ElevationProvider {
         }
     }
 
-    private PackedTileData getTileBuffer(long tileId, int tileX, int tileY) throws IOException {
+    private PackedTileData getTileBuffer(long tileId, int tileX, int tileY) {
         if (tileId == lastTileId) return lastTileBuf;
 
-        PackedTileData existing = tileBuffers.get(tileId);
-        if (existing != null) {
-            lastTileId = tileId;
-            lastTileBuf = existing;
-            return existing;
-        }
-
-        // Try pre-decoded .tile file first
-        PackedTileData buf = tryMmapTileFile(tileId);
+        PackedTileData buf = tileBuffers.get(tileId);
         if (buf == null) {
-            // Decode from PMTiles
-            byte[] raw = reader.getTileBytes(tileId);
-            if (raw == null) {
+            try {
+                buf = loadTile(tileId, tileX, tileY);
+            } catch (Exception e) {
+                // cache the failure as a missing tile so it is logged once and not retried for every node of this tile
+                LoggerFactory.getLogger(PMTilesElevationProvider.class).warn("Cannot load tile " + tileId
+                        + " (zoom=" + zoom + ", x=" + tileX + ", y=" + tileY + "), treating it as missing", e);
                 buf = MISSING_TILE;
-            } else {
-                byte[] elevBytes = decodeTerrain(raw);
-                if (elevBytes == null) {
-                    buf = MISSING_TILE;
-                } else if (elevBytes.length == 0) {
-                    buf = SEA_LEVEL_TILE;
-                } else {
-                    fillGaps(elevBytes, tileSize, tileX, tileY, n);
-                    buf = persistAndLoad(tileId, elevBytes);
-                }
             }
+            tileBuffers.put(tileId, buf);
         }
-
-        tileBuffers.put(tileId, buf);
         lastTileId = tileId;
         lastTileBuf = buf;
         return buf;
+    }
+
+    private PackedTileData loadTile(long tileId, int tileX, int tileY) throws IOException {
+        // Try pre-decoded .tile file first
+        PackedTileData buf = tryMmapTileFile(tileId);
+        if (buf != null) return buf;
+
+        // Decode from PMTiles
+        byte[] raw = reader.getTileBytes(tileId);
+        if (raw == null) return MISSING_TILE;
+        byte[] elevBytes = decodeTerrain(raw);
+        if (elevBytes == null) return MISSING_TILE;
+        if (elevBytes.length == 0) return SEA_LEVEL_TILE;
+        fillGaps(elevBytes, tileSize, tileX, tileY, n);
+        return persistAndLoad(tileId, elevBytes);
     }
 
     /**
@@ -486,9 +488,8 @@ public class PMTilesElevationProvider implements ElevationProvider {
                     e = (r * 256.0 + g + b / 256.0) - 32768.0;
                 }
                 // Mapbox uses rgb(0,0,0) = -10000 and Terrarium rgb(0,0,0) = -32768 for
-                // no-data/ocean. No real place is below -1000m, so treat as no-data marker.
-                short s = e < -1000 ? Short.MIN_VALUE
-                        : (short) Math.max(-32768, Math.min(32767, Math.round(e)));
+                // no-data/ocean. No real place is below -1000m or above 9000m (same limit as HeightTile).
+                short s = e < -1000 || e > 9000 ? Short.MIN_VALUE : (short) Math.round(e);
                 if (s != 0) allSeaLevel = false;
 
                 // little-endian, matching ByteBuffer.LITTLE_ENDIAN order

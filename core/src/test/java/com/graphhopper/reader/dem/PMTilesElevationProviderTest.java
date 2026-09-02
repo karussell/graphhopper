@@ -20,6 +20,9 @@ package com.graphhopper.reader.dem;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
@@ -141,6 +144,26 @@ public class PMTilesElevationProviderTest {
         // Point far outside the extract — should return NaN
         double ele = instance.getEle(0, 0);
         assertTrue(Double.isNaN(ele), "expected NaN for point outside extract, got " + ele);
+    }
+
+    @Test
+    public void testDecodeTerrainRejectsTooHighElevation() throws Exception {
+        // 16x16 (one packed block) terrarium tile at 100m with one spike pixel at 12000m: r*256+g+b/256-32768
+        int w = PackedTileCodec.DEFAULT_BLOCK_SIZE;
+        BufferedImage img = new BufferedImage(w, w, BufferedImage.TYPE_INT_RGB);
+        int rgb100 = (128 << 16) | (100 << 8), rgb12000 = (174 << 16) | (224 << 8);
+        for (int y = 0; y < w; y++)
+            for (int x = 0; x < w; x++)
+                img.setRGB(x, y, rgb100);
+        img.setRGB(3, 5, rgb12000);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(img, "png", baos));
+
+        byte[] elev = new PMTilesElevationProvider("unused", PMTilesElevationProvider.TerrainEncoding.TERRARIUM,
+                false, 10, null).decodeTerrain(baos.toByteArray());
+        ShortBuffer shorts = ByteBuffer.wrap(elev).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        assertEquals(100, shorts.get(0));
+        assertEquals(Short.MIN_VALUE, shorts.get(5 * w + 3), "12000m must be treated as no-data, not as elevation");
     }
 
     @Test
