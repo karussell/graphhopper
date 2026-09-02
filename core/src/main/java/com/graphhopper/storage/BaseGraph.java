@@ -500,7 +500,17 @@ public class BaseGraph implements Graph, Closeable {
             long geoRef = nextGeoRef(encoded.length);
             wayGeometry.ensureCapacity(geoRef + encoded.length);
             wayGeometry.setBytes(geoRef, encoded.bytes, encoded.length);
-            store.setGeoRef(edgePointer, geoRef);
+            if (existingGeoRef > 0) {
+                // copies (copyEdge) share the geo ref and are found by it, so move them too; they are all at node A
+                EdgeIterator iter = createEdgeExplorer().setBaseNode(store.getNodeA(edgePointer));
+                while (iter.next()) {
+                    long pointer = ((EdgeIteratorStateImpl) iter).edgePointer;
+                    if (store.getGeoRef(pointer) == existingGeoRef)
+                        store.setGeoRef(pointer, geoRef);
+                }
+            } else {
+                store.setGeoRef(edgePointer, geoRef);
+            }
         } else {
             store.setGeoRef(edgePointer, 0L);
         }

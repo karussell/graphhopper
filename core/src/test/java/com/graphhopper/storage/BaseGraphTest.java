@@ -391,6 +391,22 @@ public class BaseGraphTest extends AbstractGraphStorageTester {
     }
 
     @Test
+    public void copyEdge_geometryMovesToNewSlot() {
+        BaseGraph graph = new BaseGraph.Builder(encodingManager).set3D(true).create();
+        EdgeIteratorState edge1 = graph.edge(0, 1).setWayGeometry(Helper.createPointList3D(1, 1, 0, 2, 2, 0, 3, 3, 0));
+        EdgeIteratorState edge2 = graph.copyEdge(edge1.getEdge(), true);
+        // the 1m elevation deltas need more bytes, so the geometry no longer fits into the slot shared with edge2
+        PointList newPillars = Helper.createPointList3D(1, 1, 1, 2, 2, 2, 3, 3, 3);
+        edge1.setWayGeometry(newPillars);
+        IntArrayList edges = new IntArrayList();
+        graph.forEdgeAndCopiesOfEdge(graph.createEdgeExplorer(), edge1, e -> {
+            assertEquals(newPillars, e.fetchWayGeometry(PILLAR_ONLY));
+            edges.add(e.getEdge());
+        });
+        assertEquals(IntArrayList.from(edge2.getEdge(), edge1.getEdge()), edges);
+    }
+
+    @Test
     public void testGeoRef() {
         BaseGraph graph = createGHStorage();
         BaseGraphNodesAndEdges ne = graph.getStore();
