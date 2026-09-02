@@ -128,13 +128,11 @@ public abstract class BikeCommonAverageSpeedParser extends AbstractAverageSpeedP
         double speed = highwaySpeeds.getOrDefault(highwayValue, PUSHING_SECTION_SPEED);
         String surfaceValue = way.getTag("surface");
         String trackTypeValue = way.getTag("tracktype");
-        boolean pushingRestriction = Arrays.stream(way.getTag("vehicle", "").split(";")).anyMatch(restrictedValues::contains);
+        boolean pushingRestriction = hasRestrictedVehicleValue(way);
         Integer surfaceSpeed = surfaceSpeeds.get(surfaceValue);
         Integer trackTypeSpeed = trackTypeSpeeds.get(trackTypeValue);
         if (trackTypeSpeed != null)
             surfaceSpeed = surfaceSpeed == null ? trackTypeSpeed : Math.min(surfaceSpeed, trackTypeSpeed);
-        boolean bikeDesignated = RouteNetwork.MISSING != bikeRouteEnc.getEnum(false, edgeId, edgeIntAccess)
-                || BikeCommonPriorityParser.isBikeDesignated(way);
 
         if (way.hasTag("surface") && surfaceSpeed == null
                 || way.hasTag("bicycle", "dismount")
@@ -143,7 +141,8 @@ public abstract class BikeCommonAverageSpeedParser extends AbstractAverageSpeedP
             speed = PUSHING_SECTION_SPEED;
 
         } else {
-
+            boolean bikeDesignated = RouteNetwork.MISSING != bikeRouteEnc.getEnum(false, edgeId, edgeIntAccess)
+                    || BikeCommonPriorityParser.isBikeDesignated(way);
             boolean bikeAllowed = way.hasTag("bicycle", "yes") || bikeDesignated;
             boolean isRacingBike = this instanceof RacingBikeAverageSpeedParser;
 
@@ -184,6 +183,14 @@ public abstract class BikeCommonAverageSpeedParser extends AbstractAverageSpeedP
         setSpeed(false, edgeId, edgeIntAccess, applyMaxSpeed(way, speed, false));
         if (avgSpeedEnc.isStoreTwoDirections())
             setSpeed(true, edgeId, edgeIntAccess, applyMaxSpeed(way, speed, true));
+    }
+
+    private boolean hasRestrictedVehicleValue(ReaderWay way) {
+        String vehicle = way.getTag("vehicle");
+        if (vehicle == null) return false;
+        // split only for the rare multi-value tag like "no;agricultural"
+        return restrictedValues.contains(vehicle)
+                || vehicle.indexOf(';') >= 0 && Arrays.stream(vehicle.split(";")).anyMatch(restrictedValues::contains);
     }
 
     void setHighwaySpeed(String highway, int speed) {

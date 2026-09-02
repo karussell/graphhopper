@@ -8,7 +8,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 
 import static com.graphhopper.routing.util.PriorityCode.*;
 import static com.graphhopper.routing.util.parsers.AbstractAccessParser.INTENDED;
@@ -57,7 +56,7 @@ public class RacingBikePriorityParser extends BikeCommonPriorityParser {
     }
 
     @Override
-    void collect(ReaderWay way, boolean bikeDesignated, TreeMap<Double, PriorityCode> weightToPrioMap) {
+    void collect(ReaderWay way, boolean bikeDesignated, WeightedPriority weightToPrio) {
         String highway = way.getTag("highway", "");
         double maxSpeed = Math.max(OSMMaxSpeedParser.parseMaxSpeed(way, false), OSMMaxSpeedParser.parseMaxSpeed(way, true));
         PriorityCode prio = highwayToPrio.getOrDefault(highway, UNCHANGED);
@@ -95,6 +94,6 @@ public class RacingBikePriorityParser extends BikeCommonPriorityParser {
             prio = convertClassValueToPriority(classBicycleValue);
         }
 
-        weightToPrioMap.put(100d, prio);
+        weightToPrio.put(100d, prio);
     }
 }

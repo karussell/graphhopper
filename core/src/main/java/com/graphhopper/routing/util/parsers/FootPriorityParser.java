@@ -54,12 +54,11 @@ public class FootPriorityParser implements TagParser {
     @Override
     public void handleWayTags(int edgeId, EdgeIntAccess edgeIntAccess, ReaderWay way, IntsRef relationFlags) {
         String highwayValue = way.getTag("highway");
-        TreeMap<Double, PriorityCode> weightToPrioMap = new TreeMap<>();
-        weightToPrioMap.put(0d, UNCHANGED);
-        collect(way, weightToPrioMap);
+        WeightedPriority weightToPrio = new WeightedPriority();
+        collect(way, weightToPrio);
 
         // pick priority with the biggest order value
-        double priority = PriorityCode.getValue(weightToPrioMap.lastEntry().getValue().getValue());
+        double priority = PriorityCode.getValue(weightToPrio.prio.getValue());
 
         if (highwayValue == null) {
             if (FerrySpeedCalculator.isFerry(way))
@@ -70,37 +69,37 @@ public class FootPriorityParser implements TagParser {
     }
 
     /**
-     * @param weightToPrioMap associate a weight with every priority. This sorted map allows
-     *                        subclasses to 'insert' more important priorities as well as overwrite determined priorities.
+     * @param weightToPrio associates a weight with the priority. The highest weight wins, which allows
+     *                     subclasses to 'insert' more important priorities as well as overwrite determined priorities.
      */
-    void collect(ReaderWay way, TreeMap<Double, PriorityCode> weightToPrioMap) {
+    void collect(ReaderWay way, WeightedPriority weightToPrio) {
         String highway = way.getTag("highway");
         if (way.hasTag("foot", "designated"))
-            weightToPrioMap.put(100d, PREFER);
+            weightToPrio.put(100d, PREFER);
 
         if (way.hasTag("foot", "use_sidepath")) {
-            weightToPrioMap.put(100d, VERY_BAD); // see #3035
+            weightToPrio.put(100d, VERY_BAD); // see #3035
         }
 
         double maxSpeed = Math.max(OSMMaxSpeedParser.parseMaxSpeed(way, false), OSMMaxSpeedParser.parseMaxSpeed(way, true));
         if (safeHighwayTags.contains(highway) || maxSpeed <= 20) {
-            weightToPrioMap.put(40d, PREFER);
+            weightToPrio.put(40d, PREFER);
             if (way.hasTag("tunnel", INTENDED)) {
                 if (way.hasTag("sidewalk", sidewalksNoValues))
-                    weightToPrioMap.put(40d, AVOID);
+                    weightToPrio.put(40d, AVOID);
                 else
-                    weightToPrioMap.put(40d, UNCHANGED);
+                    weightToPrio.put(40d, UNCHANGED);
             }
         } else if ((maxSpeed != MaxSpeed.MAXSPEED_MISSING && maxSpeed > 50) || avoidHighwayTags.containsKey(highway)) {
             PriorityCode priorityCode = avoidHighwayTags.get(highway);
             if (way.hasTag("sidewalk", sidewalksNoValues))
-                weightToPrioMap.put(40d, priorityCode == null ? BAD : priorityCode);
+                weightToPrio.put(40d, priorityCode == null ? BAD : priorityCode);
             else
-                weightToPrioMap.put(40d, priorityCode == null ? AVOID : priorityCode.better().better());
+                weightToPrio.put(40d, priorityCode == null ? AVOID : priorityCode.better().better());
         } else if (way.hasTag("sidewalk", sidewalksNoValues))
-            weightToPrioMap.put(40d, AVOID);
+            weightToPrio.put(40d, AVOID);
 
         if (way.hasTag("bicycle", "official") || way.hasTag("bicycle", "designated"))
-            weightToPrioMap.put(44d, SLIGHT_AVOID);
+            weightToPrio.put(44d, SLIGHT_AVOID);
     }
 }

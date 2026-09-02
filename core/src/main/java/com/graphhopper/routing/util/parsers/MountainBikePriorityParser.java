@@ -2,9 +2,6 @@ package com.graphhopper.routing.util.parsers;
 
 import com.graphhopper.reader.ReaderWay;
 import com.graphhopper.routing.ev.*;
-import com.graphhopper.routing.util.PriorityCode;
-
-import java.util.TreeMap;
 
 import static com.graphhopper.routing.ev.RouteNetwork.*;
 import static com.graphhopper.routing.util.PriorityCode.*;
@@ -35,18 +32,18 @@ public class MountainBikePriorityParser extends BikeCommonPriorityParser {
     }
 
     @Override
-    void collect(ReaderWay way, boolean bikeDesignated, TreeMap<Double, PriorityCode> weightToPrioMap) {
-        super.collect(way, bikeDesignated, weightToPrioMap);
+    void collect(ReaderWay way, boolean bikeDesignated, WeightedPriority weightToPrio) {
+        super.collect(way, bikeDesignated, weightToPrio);
 
         String highway = way.getTag("highway");
         if ("track".equals(highway)) {
             String trackType = way.getTag("tracktype");
             if ("grade1".equals(trackType) || goodSurface.contains(way.getTag("surface","")))
-                weightToPrioMap.put(50d, SLIGHT_PREFER);
+                weightToPrio.put(50d, SLIGHT_PREFER);
             else if (trackType == null)
-                weightToPrioMap.put(90d, PREFER);
+                weightToPrio.put(90d, PREFER);
             else if (trackType.startsWith("grade"))
-                weightToPrioMap.put(100d, VERY_NICE);
+                weightToPrio.put(100d, VERY_NICE);
         }
     }
 }
