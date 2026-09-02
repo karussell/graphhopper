@@ -51,8 +51,7 @@ public class LMApproximator implements WeightApproximator {
     private final boolean reverse;
     private final int maxBaseNodes;
     private final Graph graph;
-    private final WeightApproximator fallBackApproximation;
-    private final WeightApproximator beelineApproximation;
+    private final BeelineWeightApproximator beelineApproximation;
     private boolean fallback = false;
 
     /**
@@ -82,9 +81,7 @@ public class LMApproximator implements WeightApproximator {
         this.graph = graph;
         this.lmWeighting = lmWeighting;
         this.routingWeighting = routingWeighting;
-        this.fallBackApproximation = new BeelineWeightApproximator(graph.getNodeAccess(), routingWeighting);
-        // it is direction-agnostic, so reverse() is just a copy that avoids recomputing the min weight
-        this.beelineApproximation = fallBackApproximation.reverse();
+        this.beelineApproximation = new BeelineWeightApproximator(graph.getNodeAccess(), routingWeighting);
         this.maxBaseNodes = lms.getBaseNodes();
     }
 
@@ -99,7 +96,7 @@ public class LMApproximator implements WeightApproximator {
     @Override
     public double approximate(final int v) {
         if (!recalculateActiveLandmarks && fallback || lms.isEmpty())
-            return fallBackApproximation.approximate(v);
+            return beelineApproximation.approximate(v);
 
         if (v >= maxBaseNodes) {
             // handle virtual node
@@ -121,14 +118,14 @@ public class LMApproximator implements WeightApproximator {
             } else {
                 // note: fallback==true means forever true!
                 fallback = true;
-                return fallBackApproximation.approximate(v);
+                return beelineApproximation.approximate(v);
             }
         }
         double lmApproximation = Math.max(0.0, (getRemainingWeightUnderestimationUpToTowerNode(v) - weightFromTToTowerNode) * epsilon);
         // Since both the LM and the beeline approximations underestimate the real remaining weight the larger one is
         // more accurate. For example when the speed is reduced for all roads the beeline approximation adjusts automatically
         // to the reduced global maximum speed, while the LM approximation becomes worse.
-        return Math.max(lmApproximation, beelineApproximation.approximate(v));
+        return beelineApproximation.approximateMax(v, lmApproximation);
     }
 
     private double getRemainingWeightUnderestimationUpToTowerNode(int v) {
@@ -184,7 +181,6 @@ public class LMApproximator implements WeightApproximator {
 
     @Override
     public void setTo(int t) {
-        this.fallBackApproximation.setTo(t);
         this.beelineApproximation.setTo(t);
         findClosestRealNode(t);
     }

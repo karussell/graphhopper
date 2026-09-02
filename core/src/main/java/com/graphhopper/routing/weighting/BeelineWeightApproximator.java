@@ -21,6 +21,10 @@ import com.graphhopper.storage.NodeAccess;
 import com.graphhopper.util.DistanceCalc;
 import com.graphhopper.util.DistanceCalcEarth;
 
+import static com.graphhopper.util.DistanceCalcEarth.R;
+import static java.lang.Math.sqrt;
+import static java.lang.Math.toRadians;
+
 /**
  * Approximates the distance to the goal node by weighting the beeline distance according to the
  * distance weighting
@@ -71,8 +75,24 @@ public class BeelineWeightApproximator implements WeightApproximator {
 
     @Override
     public double approximate(int fromNode) {
+        return approximate(nodeAccess.getLat(fromNode), nodeAccess.getLon(fromNode));
+    }
+
+    /**
+     * Returns max(other, approximate(fromNode)) but skips the expensive distance calculation when a cheap upper
+     * bound of the beeline weight cannot exceed other. Only valid for the earth-radius based distance calculations.
+     */
+    public double approximateMax(int fromNode, double other) {
         double fromLat = nodeAccess.getLat(fromNode);
         double fromLon = nodeAccess.getLon(fromNode);
+        double dLat = toRadians(toLat - fromLat), dLon = toRadians(toLon - fromLon);
+        // on the sphere dist <= R * sqrt(dLat² + dLon²) as the metric is dLat² + cos²(lat) * dLon², inflated to cover rounding
+        if (other >= minWeightPerDistance * epsilon * R * (1 + 1e-9) * sqrt(dLat * dLat + dLon * dLon))
+            return other;
+        return Math.max(other, approximate(fromLat, fromLon));
+    }
+
+    private double approximate(double fromLat, double fromLon) {
         double dist2goal = distanceCalc.calcDist(toLat, toLon, fromLat, fromLon);
         double weight2goal = minWeightPerDistance * dist2goal;
         return weight2goal * epsilon;
