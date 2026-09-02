@@ -397,18 +397,20 @@ public class OSMReader {
     }
 
     private void checkDistance(long readerWayId, EdgeIteratorState edge) {
-        final double tolerance = 1;
         final double edgeDistance = edge.getDistance();
-        PointList pointList = edge.fetchWayGeometry(FetchMode.ALL);
-        final double geometryDistance = distCalc.calcDistance(pointList);
         if (Double.isInfinite(edgeDistance))
             throw new IllegalStateException("Infinite edge distance should never occur, as we are supposed to limit each distance to the maximum distance we can store, #435. wayId=" + readerWayId);
         else if (edgeDistance > 2_000_000)
             LOGGER.warn("Very long edge detected: " + edge + " ( wayId=" + readerWayId + "), dist: " + edgeDistance);
-        else if (Math.abs(edgeDistance - geometryDistance) > tolerance)
-            throw new IllegalStateException("Suspicious distance for edge: " + edge
-                    + " ( wayId=" + readerWayId + ") " + edgeDistance + " vs. " + geometryDistance
-                    + ", difference: " + (edgeDistance - geometryDistance) + ", geometry: " + pointList);
+        else if ((edge.getEdge() & 1023) == 0) {
+            // re-reading the geometry is expensive, so the round trip is only checked for a sample of the edges
+            PointList pointList = edge.fetchWayGeometry(FetchMode.ALL);
+            final double geometryDistance = distCalc.calcDistance(pointList);
+            if (Math.abs(edgeDistance - geometryDistance) > 1)
+                throw new IllegalStateException("Suspicious distance for edge: " + edge
+                        + " ( wayId=" + readerWayId + ") " + edgeDistance + " vs. " + geometryDistance
+                        + ", difference: " + (edgeDistance - geometryDistance) + ", geometry: " + pointList);
+        }
     }
 
     /**
