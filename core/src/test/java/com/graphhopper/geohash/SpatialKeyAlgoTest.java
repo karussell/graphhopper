@@ -22,6 +22,7 @@ import com.graphhopper.util.shapes.BBox;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * @author Peter Karich
@@ -71,6 +72,17 @@ public class SpatialKeyAlgoTest {
         }
 
         assertEquals(spatialKeyAlgo.encode(2, 0), spatialKeyAlgo.right(spatialKeyAlgo.right(spatialKeyAlgo.encode(0, 0))));
+    }
+
+    @Test
+    public void testMoreThanSixteenBitsPerAxis() {
+        SpatialKeyAlgo algo = new SpatialKeyAlgo(48, new BBox(-180, 180, -90, 90));
+        assertNotEquals(algo.encode(0, 0), algo.encode(65536, 0));
+        assertNotEquals(algo.encode(0, 0), algo.encode(0, 65536));
+        assertEquals(0xFFFFFFFFL, algo.encode(65535, 65535));
+        int[] xy = algo.decode(algo.encode(100_000, 16_000_000));
+        assertEquals(100_000, xy[0]);
+        assertEquals(16_000_000, xy[1]);
     }
 
     @Test

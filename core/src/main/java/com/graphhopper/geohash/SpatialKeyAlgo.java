@@ -184,11 +184,14 @@ public class SpatialKeyAlgo {
     };
 
     public long encode(int x, int y) {
+        // three bytes per axis, i.e. 24 bits per axis or 48 bits in total, see decode
         int EIGHTBITMASK = 0xff;
-        return (MortonTable256[(y >> 8) & EIGHTBITMASK] << 17
-                | MortonTable256[(x >> 8) & EIGHTBITMASK] << 16
-                | MortonTable256[y & EIGHTBITMASK] << 1
-                | MortonTable256[x & EIGHTBITMASK]);
+        return (long) MortonTable256[(y >> 16) & EIGHTBITMASK] << 33
+                | (long) MortonTable256[(x >> 16) & EIGHTBITMASK] << 32
+                | (long) MortonTable256[(y >> 8) & EIGHTBITMASK] << 17
+                | (long) MortonTable256[(x >> 8) & EIGHTBITMASK] << 16
+                | (long) MortonTable256[y & EIGHTBITMASK] << 1
+                | MortonTable256[x & EIGHTBITMASK];
     }
 
     public int[] decode(long z) {
