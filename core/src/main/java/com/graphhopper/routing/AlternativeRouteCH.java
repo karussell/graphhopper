@@ -63,6 +63,17 @@ public class AlternativeRouteCH extends DijkstraBidirectionCHNoSOD {
         return currFrom.weight >= bestWeight * maxWeightFactor && currTo.weight >= bestWeight * maxWeightFactor;
     }
 
+    // both searches must run until finished(), i.e. up to bestWeight * maxWeightFactor
+    @Override
+    protected boolean fwdSearchCanBeStopped() {
+        return false;
+    }
+
+    @Override
+    protected boolean bwdSearchCanBeStopped() {
+        return false;
+    }
+
     @Override
     public int getVisitedNodes() {
         return visitedCountFrom + visitedCountTo + extraVisitedNodes;

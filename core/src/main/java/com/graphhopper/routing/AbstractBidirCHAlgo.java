@@ -132,6 +132,17 @@ public abstract class AbstractBidirCHAlgo extends AbstractBidirAlgo implements E
         return currFrom.weight >= bestWeight && currTo.weight >= bestWeight;
     }
 
+    // a node polled with weight >= bestWeight can never improve the best path, so its search direction is done
+    @Override
+    protected boolean fwdSearchCanBeStopped() {
+        return currFrom.weight >= bestWeight;
+    }
+
+    @Override
+    protected boolean bwdSearchCanBeStopped() {
+        return currTo.weight >= bestWeight;
+    }
+
     @Override
     boolean fillEdgesFrom() {
         while (true) {
@@ -142,11 +153,11 @@ public abstract class AbstractBidirCHAlgo extends AbstractBidirAlgo implements E
                 break;
         }
         visitedCountFrom++;
-        if (fromEntryCanBeSkipped()) {
-            return true;
-        }
         if (fwdSearchCanBeStopped()) {
             return false;
+        }
+        if (fromEntryCanBeSkipped()) {
+            return true;
         }
         bestWeightMapOther = bestWeightMapTo;
         fillEdges(currFrom, pqOpenSetFrom, bestWeightMapFrom, outEdgeExplorer, false);
@@ -163,11 +174,11 @@ public abstract class AbstractBidirCHAlgo extends AbstractBidirAlgo implements E
                 break;
         }
         visitedCountTo++;
-        if (toEntryCanBeSkipped()) {
-            return true;
-        }
         if (bwdSearchCanBeStopped()) {
             return false;
+        }
+        if (toEntryCanBeSkipped()) {
+            return true;
         }
         bestWeightMapOther = bestWeightMapFrom;
         fillEdges(currTo, pqOpenSetTo, bestWeightMapTo, inEdgeExplorer, true);

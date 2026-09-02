@@ -80,7 +80,7 @@ public class RouteResourceLeipzigTest {
 
     @ParameterizedTest
     @CsvSource(value = {
-            "71,-1,algorithm=" + DIJKSTRA_BI,
+            "65,-1,algorithm=" + DIJKSTRA_BI,
             "67,-1,algorithm=" + ASTAR_BI,
             "30888,1,ch.disable=true&algorithm=" + DIJKSTRA,
             "21203,1,ch.disable=true&algorithm=" + ASTAR,

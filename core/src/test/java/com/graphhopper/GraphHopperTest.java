@@ -104,7 +104,7 @@ public class GraphHopperTest {
             DIJKSTRA_BI + ",false,342",
             ASTAR_BI + ",false,192",
             DIJKSTRA_BI + ",true,45",
-            ASTAR_BI + ",true,43",
+            ASTAR_BI + ",true,42",
     })
     public void testMonacoDifferentAlgorithms(String algo, boolean withCH, int expectedVisitedNodes) {
         GraphHopper hopper = new GraphHopper().

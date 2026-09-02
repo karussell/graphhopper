@@ -17,7 +17,6 @@
  */
 package com.graphhopper.routing;
 
-import com.graphhopper.routing.ch.AStarCHEntry;
 import com.graphhopper.routing.weighting.BalancedWeightApproximator;
 import com.graphhopper.routing.weighting.BeelineWeightApproximator;
 import com.graphhopper.routing.weighting.WeightApproximator;
@@ -25,10 +24,12 @@ import com.graphhopper.storage.RoutingCHGraph;
 import com.graphhopper.util.DistancePlaneProjection;
 
 /**
+ * Orders the nodes by their exact path weight (like Dijkstra) and only uses the heuristic to skip nodes that cannot
+ * be part of a better path.
+ *
  * @author easbar
  */
-public class AStarBidirectionEdgeCHNoSOD extends AbstractBidirectionEdgeCHNoSOD {
-    private final boolean useHeuristicForNodeOrder = false;
+public class AStarBidirectionEdgeCHNoSOD extends DijkstraBidirectionEdgeCHNoSOD {
     private BalancedWeightApproximator weightApprox;
 
     public AStarBidirectionEdgeCHNoSOD(RoutingCHGraph graph) {
@@ -44,43 +45,12 @@ public class AStarBidirectionEdgeCHNoSOD extends AbstractBidirectionEdgeCHNoSOD 
 
     @Override
     protected boolean fromEntryCanBeSkipped() {
-        return getMinCurrFromPathWeight() > bestWeight;
+        return currFrom.weight + weightApprox.approximate(currFrom.adjNode, false) > bestWeight;
     }
 
     @Override
     protected boolean toEntryCanBeSkipped() {
-        return getMinCurrToPathWeight() > bestWeight;
-    }
-
-    @Override
-    protected boolean fwdSearchCanBeStopped() {
-        return useHeuristicForNodeOrder && currFrom.weight > bestWeight;
-    }
-
-    @Override
-    protected boolean bwdSearchCanBeStopped() {
-        return useHeuristicForNodeOrder && currTo.weight > bestWeight;
-    }
-
-    @Override
-    protected AStarCHEntry createStartEntry(int node, double weight, boolean reverse) {
-        final double heapWeight = getHeapWeight(node, reverse, weight);
-        return new AStarCHEntry(node, heapWeight, weight);
-    }
-
-    @Override
-    protected SPTEntry createEntry(int edge, int adjNode, int incEdge, double weight, SPTEntry parent, boolean reverse) {
-        double heapWeight = getHeapWeight(adjNode, reverse, weight);
-        return new AStarCHEntry(edge, incEdge, adjNode, heapWeight, weight, parent);
-    }
-
-    @Override
-    protected void updateEntry(SPTEntry entry, int edge, int adjNode, int incEdge, double weight, SPTEntry parent, boolean reverse) {
-        entry.edge = edge;
-        ((AStarCHEntry) entry).incEdge = incEdge;
-        entry.weight = getHeapWeight(adjNode, reverse, weight);
-        ((AStarCHEntry) entry).weightOfVisitedPath = weight;
-        entry.parent = parent;
+        return currTo.weight + weightApprox.approximate(currTo.adjNode, true) > bestWeight;
     }
 
     public WeightApproximator getApproximation() {
@@ -90,27 +60,6 @@ public class AStarBidirectionEdgeCHNoSOD extends AbstractBidirectionEdgeCHNoSOD 
     public AStarBidirectionEdgeCHNoSOD setApproximation(WeightApproximator weightApproximator) {
         weightApprox = new BalancedWeightApproximator(weightApproximator);
         return this;
-    }
-
-    private double getHeapWeight(int node, boolean reverse, double weightOfVisitedPath) {
-        if (useHeuristicForNodeOrder) {
-            return weightOfVisitedPath + weightApprox.approximate(node, reverse);
-        }
-        return weightOfVisitedPath;
-    }
-
-    private double getMinCurrFromPathWeight() {
-        if (useHeuristicForNodeOrder) {
-            return currFrom.weight;
-        }
-        return currFrom.weight + weightApprox.approximate(currFrom.adjNode, false);
-    }
-
-    private double getMinCurrToPathWeight() {
-        if (useHeuristicForNodeOrder) {
-            return currTo.weight;
-        }
-        return currTo.weight + weightApprox.approximate(currTo.adjNode, true);
     }
 
     @Override
