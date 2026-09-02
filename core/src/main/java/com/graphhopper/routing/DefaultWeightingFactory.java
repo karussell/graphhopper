@@ -77,7 +77,9 @@ public class DefaultWeightingFactory implements WeightingFactory {
                     throw new IllegalArgumentException("Cannot find turn restriction encoded value for " + profile.getName());
                 int uTurnCosts = hints.getInt(Parameters.Routing.U_TURN_COSTS, profile.getTurnCostsConfig().getUTurnCosts());
                 TurnCostsConfig tcConfig = new TurnCostsConfig(profile.getTurnCostsConfig()).setUTurnCosts(uTurnCosts);
-                turnCostProvider = new DefaultTurnCostProvider(turnRestrictionEnc, graph, tcConfig, parameters.getTurnPenaltyMapping());
+                // the generated mapping returns 0 without turn_penalty statements, so we skip it entirely then
+                turnCostProvider = new DefaultTurnCostProvider(turnRestrictionEnc, graph, tcConfig,
+                        mergedCustomModel.getTurnPenalty().isEmpty() ? null : parameters.getTurnPenaltyMapping());
             } else {
                 if (!mergedCustomModel.getTurnPenalty().isEmpty() && !disableTurnCosts)
                     throw new IllegalArgumentException("The turn_penalty feature is not supported for " + profile.getName() + ". You have to enable this in 'turn_costs' in config.yml.");

@@ -77,6 +77,10 @@ public class DefaultTurnCostProvider implements TurnCostProvider {
         return 0;
     }
 
+    public boolean hasTurnPenaltyMapping() {
+        return turnPenaltyMapping != null;
+    }
+
     @Override
     public long calcTurnMillis(int inEdge, int viaNode, int outEdge) {
         // Making a proper assumption about the turn time is very hard. Assuming zero is the

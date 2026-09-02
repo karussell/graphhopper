@@ -22,9 +22,14 @@ import com.carrotsearch.hppc.*;
 import com.carrotsearch.hppc.sorting.IndirectComparator;
 import com.carrotsearch.hppc.sorting.IndirectSort;
 import com.graphhopper.routing.util.AllEdgesIterator;
+import com.graphhopper.routing.weighting.DefaultTurnCostProvider;
 import com.graphhopper.routing.weighting.Weighting;
+import com.graphhopper.routing.weighting.custom.CustomWeighting;
 import com.graphhopper.storage.Graph;
+import com.graphhopper.storage.TurnCostStorage;
 import com.graphhopper.util.GHUtility;
+
+import java.util.BitSet;
 
 import static com.graphhopper.util.ArrayUtil.zero;
 
@@ -104,7 +109,15 @@ public class CHPreparationGraph {
         // At some point we used an optimized version where we copied the turn costs to sorted arrays
         // temporarily. This seemed to be around 25% faster according to measurements on the Bavaria
         // map, but for bigger maps the improvement is less, around 10% for planet. See also #2084
-        return weighting::calcTurnWeight;
+        if (!(weighting instanceof CustomWeighting cw) || !(cw.getTurnCostProvider() instanceof DefaultTurnCostProvider tcp) || tcp.hasTurnPenaltyMapping())
+            return weighting::calcTurnWeight;
+        // without turn penalty mapping the turn weight is zero unless it is a u-turn or the storage has an entry for the
+        // via node, so we skip the storage lookup (random DataAccess read + list walk) for the vast majority of nodes
+        BitSet nodesWithTurnCosts = new BitSet(graph.getNodes());
+        TurnCostStorage.Iterator iter = graph.getTurnCostStorage().getAllTurnCosts();
+        while (iter.next())
+            nodesWithTurnCosts.set(iter.getViaNode());
+        return (in, via, out) -> in != out && !nodesWithTurnCosts.get(via) ? 0 : weighting.calcTurnWeight(in, via, out);
     }
 
     public int getNodes() {

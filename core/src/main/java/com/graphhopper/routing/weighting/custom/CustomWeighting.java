@@ -160,6 +160,10 @@ public final class CustomWeighting implements Weighting {
         return turnCostProvider != NO_TURN_COST_PROVIDER;
     }
 
+    public TurnCostProvider getTurnCostProvider() {
+        return turnCostProvider;
+    }
+
     @Override
     public String getName() {
         return NAME;

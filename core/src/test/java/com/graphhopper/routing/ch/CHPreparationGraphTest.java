@@ -18,9 +18,22 @@
 
 package com.graphhopper.routing.ch;
 
+import com.graphhopper.routing.ev.BooleanEncodedValue;
+import com.graphhopper.routing.ev.DecimalEncodedValue;
+import com.graphhopper.routing.ev.DecimalEncodedValueImpl;
+import com.graphhopper.routing.ev.TurnRestriction;
+import com.graphhopper.routing.util.EncodingManager;
+import com.graphhopper.routing.weighting.DefaultTurnCostProvider;
+import com.graphhopper.routing.weighting.Weighting;
+import com.graphhopper.routing.weighting.custom.CustomModelParser;
+import com.graphhopper.storage.BaseGraph;
+import com.graphhopper.util.CustomModel;
 import com.graphhopper.util.GHUtility;
+import com.graphhopper.util.TurnCostsConfig;
 import org.junit.jupiter.api.Test;
 
+import static com.graphhopper.json.Statement.If;
+import static com.graphhopper.json.Statement.Op.LIMIT;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -53,6 +66,25 @@ class CHPreparationGraphTest {
             res.append(iter).append(",");
         }
         assertEquals("3-4 16.0,", res.toString());
+    }
+
+    @Test
+    void turnCostFunctionSkipsNodesWithoutTurnCostEntries() {
+        DecimalEncodedValue speedEnc = new DecimalEncodedValueImpl("speed", 5, 5, false);
+        BooleanEncodedValue turnRestrictionEnc = TurnRestriction.create("car");
+        EncodingManager em = EncodingManager.start().add(speedEnc).addTurnCostEncodedValue(turnRestrictionEnc).build();
+        BaseGraph graph = new BaseGraph.Builder(em).withTurnCosts(true).create();
+        // 0-1-2-3, restriction 0->1->2
+        for (int i = 0; i < 3; i++)
+            graph.edge(i, i + 1).setDistance(100).set(speedEnc, 10);
+        graph.getTurnCostStorage().set(turnRestrictionEnc, 0, 1, 1, true);
+        Weighting weighting = CustomModelParser.createWeighting(em, new DefaultTurnCostProvider(turnRestrictionEnc, graph,
+                new TurnCostsConfig().setUTurnCosts(40), null), new CustomModel().addToSpeed(If("true", LIMIT, "speed")));
+        CHPreparationGraph.TurnCostFunction tcf = CHPreparationGraph.buildTurnCostFunctionFromTurnCostStorage(graph, weighting);
+        assertEquals(Double.POSITIVE_INFINITY, tcf.getTurnWeight(0, 1, 1));
+        assertEquals(0, tcf.getTurnWeight(1, 2, 2));
+        assertEquals(400, tcf.getTurnWeight(1, 2, 1));
+        assertEquals(400, tcf.getTurnWeight(0, 1, 0));
     }
 
     @Test
