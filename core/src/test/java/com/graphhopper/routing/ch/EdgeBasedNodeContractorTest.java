@@ -1114,6 +1114,36 @@ public class EdgeBasedNodeContractorTest {
     }
 
     @Test
+    public void testNodeContraction_helperShortcutForLoop_initialTurnCostNotIncluded() {
+        // 0 -> 1 -> 2 -> 3 -> 5
+        //           |
+        //           4
+        // 1->2->3 is restricted, so from 0->1 the only way to 3->5 is 1->2->4->2->3 (u-turn at 4). the turn cost
+        // 0->1->2 must be part of neither the 1->3 shortcut nor the helper shortcut 1->2
+        graph.edge(0, 1).setDistance(10).set(speedEnc, 10, 0);
+        final EdgeIteratorState e12 = graph.edge(1, 2).setDistance(10).set(speedEnc, 10, 0);
+        final EdgeIteratorState e23 = graph.edge(2, 3).setDistance(10).set(speedEnc, 10, 0);
+        final EdgeIteratorState e24 = graph.edge(2, 4).setDistance(10).set(speedEnc, 10, 10);
+        graph.edge(3, 5).setDistance(10).set(speedEnc, 10, 0);
+        freeze();
+        chStore = CHStorage.fromGraph(graph, chConfigs.get(1));
+        chBuilder = new CHStorageBuilder(chStore);
+        weighting = RoutingCHGraphImpl.fromGraph(graph, chStore, chConfigs.get(1)).getWeighting();
+        setMaxLevelOnAllNodes();
+        setRestriction(1, 2, 3);
+        setTurnCost(0, 1, 2, 5);
+        contractNodes(4, 2, 1, 0, 3, 5);
+        final int numEdges = 5;
+        checkShortcuts(
+                // from contracting node 4: loop 2->4->2 with u-turn at 4
+                createShortcut(2, 2, e24, e24.detach(true), 620, true, false),
+                // from contracting node 2: 1->2->4->2->3 and the helper shortcut 1->2->4->2 (weight 10 + 620)
+                createShortcut(2, 1, e12.getEdgeKey(), e24.detach(true).getEdgeKey(), e12.getEdge(), numEdges, 630, false, true),
+                createShortcut(1, 3, e12.getEdgeKey(), e23.getEdgeKey(), numEdges + 1, e23.getEdge(), 640, true, false)
+        );
+    }
+
+    @Test
     public void testNodeContraction_turnRestrictionAndLoop() {
         //  /\    /<-3
         // 0  1--2

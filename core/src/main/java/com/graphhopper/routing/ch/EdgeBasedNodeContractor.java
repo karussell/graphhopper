@@ -216,12 +216,12 @@ class EdgeBasedNodeContractor implements NodeContractor {
                     long addedShortcutKey = BitUtil.LITTLE.toLong(root.firstEdgeKey, bridgePath.value.chEntry.incEdgeKey);
                     if (!addedShortcuts.add(addedShortcutKey))
                         continue;
+                    // the bridge path weights include the initial turn cost, which must not be part of the shortcuts
                     double initialTurnCost = prepareGraph.getTurnWeight(origInKey, sourceNode, root.firstEdgeKey);
-                    bridgePath.value.chEntry.weight -= initialTurnCost;
                     LOGGER.trace("Adding shortcuts for target entry {}", bridgePath.value.chEntry);
                     // todo: re-implement loop-avoidance heuristic as it existed in GH 1.0? it did not work the
                     //       way it was implemented so it was removed at some point
-                    shortcutHandler.handleShortcut(root, bridgePath.value.chEntry, bridgePath.value.chEntry.origEdges);
+                    shortcutHandler.handleShortcut(root, bridgePath.value.chEntry, bridgePath.value.chEntry.origEdges, initialTurnCost);
                 }
                 witnessPathSearcher.finishSearch();
             }
@@ -300,20 +300,21 @@ class EdgeBasedNodeContractor implements NodeContractor {
         }
     }
 
-    private PrepareCHEntry addShortcutsToPrepareGraph(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount) {
+    private PrepareCHEntry addShortcutsToPrepareGraph(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount, double initialTurnCost) {
         if (edgeTo.parent.prepareEdge != edgeFrom.prepareEdge) {
             // counting origEdgeCount correctly is tricky with loop shortcuts and the recursion we use here. so we
             // simply ignore this, it probably does not matter that much
-            PrepareCHEntry prev = addShortcutsToPrepareGraph(edgeFrom, edgeTo.getParent(), origEdgeCount);
-            return doAddShortcut(prev, edgeTo, origEdgeCount);
+            PrepareCHEntry prev = addShortcutsToPrepareGraph(edgeFrom, edgeTo.getParent(), origEdgeCount, initialTurnCost);
+            return doAddShortcut(prev, edgeTo, origEdgeCount, initialTurnCost);
         } else {
-            return doAddShortcut(edgeFrom, edgeTo, origEdgeCount);
+            return doAddShortcut(edgeFrom, edgeTo, origEdgeCount, initialTurnCost);
         }
     }
 
-    private PrepareCHEntry doAddShortcut(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount) {
+    private PrepareCHEntry doAddShortcut(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount, double initialTurnCost) {
         int from = edgeFrom.parent.adjNode;
         int adjNode = edgeTo.adjNode;
+        double weight = edgeTo.weight - initialTurnCost;
 
         final PrepareGraphEdgeIterator iter = existingShortcutExplorer.setBaseNode(from);
         while (iter.next()) {
@@ -322,7 +323,7 @@ class EdgeBasedNodeContractor implements NodeContractor {
                 continue;
             }
             final double existingWeight = iter.getWeight();
-            if (existingWeight <= edgeTo.weight) {
+            if (existingWeight <= weight) {
                 // our shortcut already exists with lower weight --> do nothing
                 PrepareCHEntry entry = new PrepareCHEntry(iter.getPrepareEdge(), iter.getOrigEdgeKeyFirst(), iter.getOrigEdgeKeyLast(), adjNode, existingWeight, origEdgeCount);
                 entry.parent = edgeFrom.parent;
@@ -330,9 +331,9 @@ class EdgeBasedNodeContractor implements NodeContractor {
             } else {
                 // update weight
                 iter.setSkippedEdges(edgeFrom.prepareEdge, edgeTo.prepareEdge);
-                iter.setWeight(edgeTo.weight);
+                iter.setWeight(weight);
                 iter.setOrigEdgeCount(origEdgeCount);
-                PrepareCHEntry entry = new PrepareCHEntry(iter.getPrepareEdge(), iter.getOrigEdgeKeyFirst(), iter.getOrigEdgeKeyLast(), adjNode, edgeTo.weight, origEdgeCount);
+                PrepareCHEntry entry = new PrepareCHEntry(iter.getPrepareEdge(), iter.getOrigEdgeKeyFirst(), iter.getOrigEdgeKeyLast(), adjNode, weight, origEdgeCount);
                 entry.parent = edgeFrom.parent;
                 return entry;
             }
@@ -341,11 +342,11 @@ class EdgeBasedNodeContractor implements NodeContractor {
         // our shortcut is new --> add it
         int origFirstKey = edgeFrom.firstEdgeKey;
         LOGGER.trace("Adding shortcut from {} to {}, weight: {}, firstOrigEdgeKey: {}, lastOrigEdgeKey: {}",
-                from, adjNode, edgeTo.weight, origFirstKey, edgeTo.incEdgeKey);
-        int prepareEdge = prepareGraph.addShortcut(from, adjNode, origFirstKey, edgeTo.incEdgeKey, edgeFrom.prepareEdge, edgeTo.prepareEdge, edgeTo.weight, origEdgeCount);
+                from, adjNode, weight, origFirstKey, edgeTo.incEdgeKey);
+        int prepareEdge = prepareGraph.addShortcut(from, adjNode, origFirstKey, edgeTo.incEdgeKey, edgeFrom.prepareEdge, edgeTo.prepareEdge, weight, origEdgeCount);
         // does not matter here
         int incEdgeKey = -1;
-        PrepareCHEntry entry = new PrepareCHEntry(prepareEdge, origFirstKey, incEdgeKey, edgeTo.adjNode, edgeTo.weight, origEdgeCount);
+        PrepareCHEntry entry = new PrepareCHEntry(prepareEdge, origFirstKey, incEdgeKey, edgeTo.adjNode, weight, origEdgeCount);
         entry.parent = edgeFrom.parent;
         return entry;
     }
@@ -386,10 +387,10 @@ class EdgeBasedNodeContractor implements NodeContractor {
 
     @FunctionalInterface
     private interface PrepareShortcutHandler {
-        void handleShortcut(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount);
+        void handleShortcut(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount, double initialTurnCost);
     }
 
-    private void countShortcuts(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount) {
+    private void countShortcuts(PrepareCHEntry edgeFrom, PrepareCHEntry edgeTo, int origEdgeCount, double initialTurnCost) {
         int fromNode = edgeFrom.parent.adjNode;
         int toNode = edgeTo.adjNode;
         int firstOrigEdgeKey = edgeFrom.firstEdgeKey;
