@@ -18,10 +18,10 @@
 package com.graphhopper.reader;
 
 import java.util.Collection;
-import java.util.LinkedHashMap;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 
 /**
  * Base class for all network objects
@@ -40,10 +40,11 @@ public abstract class ReaderElement {
 
     private final long id;
     private final Type type;
-    private final Map<String, Object> properties;
+    // null until the first tag is set, as most OSM nodes have no tags
+    private Map<String, Object> properties;
 
     protected ReaderElement(long id, Type type) {
-        this(id, type, new LinkedHashMap<>(4));
+        this(id, type, null);
     }
 
     protected ReaderElement(long id, Type type, Map<String, Object> properties) {
@@ -60,7 +61,7 @@ public abstract class ReaderElement {
     }
 
     protected String tagsToString() {
-        if (properties.isEmpty())
+        if (!hasTags())
             return "<empty>";
 
         StringBuilder tagTxt = new StringBuilder();
@@ -74,34 +75,38 @@ public abstract class ReaderElement {
     }
 
     public Map<String, Object> getTags() {
-        return properties;
+        return properties == null ? Collections.emptyMap() : properties;
     }
 
     public void setTags(Map<String, Object> newTags) {
-        properties.clear();
+        properties = null;
         if (newTags != null)
-            for (Entry<String, Object> e : newTags.entrySet()) {
-                setTag(e.getKey(), e.getValue());
-            }
+            newTags.forEach(this::setTag);
     }
 
     public boolean hasTags() {
-        return !properties.isEmpty();
+        return properties != null && !properties.isEmpty();
+    }
+
+    private Object get(String key) {
+        return properties == null ? null : properties.get(key);
     }
 
     public String getTag(String name) {
-        return (String) properties.get(name);
+        return (String) get(name);
     }
 
     @SuppressWarnings("unchecked")
     public <T> T getTag(String key, T defaultValue) {
-        T val = (T) properties.get(key);
+        T val = (T) get(key);
         if (val == null)
             return defaultValue;
         return val;
     }
 
     public void setTag(String name, Object value) {
+        if (properties == null)
+            properties = new HashMap<>();
         properties.put(name, value);
     }
 
@@ -117,7 +122,7 @@ public abstract class ReaderElement {
      * for presence of the tag
      */
     public boolean hasTag(String key, String... values) {
-        Object value = properties.get(key);
+        Object value = get(key);
         if (value == null)
             return false;
 
@@ -168,7 +173,7 @@ public abstract class ReaderElement {
      */
     public String getFirstValue(List<String> searchedTags) {
         for (String str : searchedTags) {
-            Object value = properties.get(str);
+            Object value = get(str);
             if (value != null)
                 return (String) value;
         }
@@ -181,7 +186,7 @@ public abstract class ReaderElement {
     public int getFirstIndex(List<String> searchedTags) {
         for (int i = 0; i < searchedTags.size(); i++) {
             String str = searchedTags.get(i);
-            Object value = properties.get(str);
+            Object value = get(str);
             if (value != null)
                 return i;
         }
@@ -189,11 +194,12 @@ public abstract class ReaderElement {
     }
 
     public void removeTag(String name) {
-        properties.remove(name);
+        if (properties != null)
+            properties.remove(name);
     }
 
     public void clearTags() {
-        properties.clear();
+        properties = null;
     }
 
     public Type getType() {
@@ -202,6 +208,6 @@ public abstract class ReaderElement {
 
     @Override
     public String toString() {
-        return properties.toString();
+        return getTags().toString();
     }
 }

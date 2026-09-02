@@ -159,11 +159,10 @@ public class PbfBlobDecoder {
 
     private void processNodes(List<Osmformat.Node> nodes, PbfFieldDecoder fieldDecoder) {
         for (Osmformat.Node node : nodes) {
-            Map<String, Object> tags = buildTags(node.getKeysList(), node.getValsList(), fieldDecoder);
             ReaderNode osmNode = new ReaderNode(node.getId(),
                     fieldDecoder.decodeLatitude(node.getLat()),
-                    fieldDecoder.decodeLatitude(node.getLon()));
-            osmNode.setTags(tags);
+                    fieldDecoder.decodeLatitude(node.getLon()),
+                    buildTags(node.getKeysList(), node.getValsList(), fieldDecoder));
             decodedEntities.add(osmNode);
         }
     }
@@ -209,17 +208,14 @@ public class PbfBlobDecoder {
 
             ReaderNode node = new ReaderNode(nodeId,
                     fieldDecoder.decodeLatitude(latitude),
-                    fieldDecoder.decodeLongitude(longitude));
-            node.setTags(tags);
+                    fieldDecoder.decodeLongitude(longitude), tags);
             decodedEntities.add(node);
         }
     }
 
     private void processWays(List<Osmformat.Way> ways, PbfFieldDecoder fieldDecoder) {
         for (Osmformat.Way way : ways) {
-            Map<String, Object> tags = buildTags(way.getKeysList(), way.getValsList(), fieldDecoder);
-            ReaderWay osmWay = new ReaderWay(way.getId());
-            osmWay.setTags(tags);
+            ReaderWay osmWay = new ReaderWay(way.getId(), buildTags(way.getKeysList(), way.getValsList(), fieldDecoder));
 
             long nodeId = 0;
             LongIndexedContainer wayNodes = osmWay.getNodes();
@@ -234,10 +230,8 @@ public class PbfBlobDecoder {
 
     private void processRelations(List<Osmformat.Relation> relations, PbfFieldDecoder fieldDecoder) {
         for (Osmformat.Relation relation : relations) {
-            Map<String, Object> tags = buildTags(relation.getKeysList(), relation.getValsList(), fieldDecoder);
-
-            ReaderRelation osmRelation = new ReaderRelation(relation.getId());
-            osmRelation.setTags(tags);
+            ReaderRelation osmRelation = new ReaderRelation(relation.getId(),
+                    buildTags(relation.getKeysList(), relation.getValsList(), fieldDecoder));
 
             buildRelationMembers(osmRelation, relation.getMemidsList(), relation.getRolesSidList(),
                     relation.getTypesList(), fieldDecoder);

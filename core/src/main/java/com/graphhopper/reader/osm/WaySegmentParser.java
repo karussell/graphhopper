@@ -220,16 +220,17 @@ public class WaySegmentParser {
             }
 
             // store node tags if at least one important tag is included and make this available for the edge handler
-            for (Map.Entry<String, Object> e : node.getTags().entrySet()) {
-                if (INCLUDE_IF_NODE_TAGS.contains(e.getKey())) {
-                    node.removeTag("created_by");
-                    node.removeTag("source");
-                    node.removeTag("note");
-                    node.removeTag("fixme");
-                    nodeData.setTags(node);
-                    break;
+            if (node.hasTags())
+                for (Map.Entry<String, Object> e : node.getTags().entrySet()) {
+                    if (INCLUDE_IF_NODE_TAGS.contains(e.getKey())) {
+                        node.removeTag("created_by");
+                        node.removeTag("source");
+                        node.removeTag("note");
+                        node.removeTag("fixme");
+                        nodeData.setTags(node);
+                        break;
+                    }
                 }
-            }
         }
 
         @Override

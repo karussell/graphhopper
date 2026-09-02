@@ -19,6 +19,8 @@ package com.graphhopper.reader;
 
 import com.carrotsearch.hppc.LongArrayList;
 
+import java.util.Map;
+
 /**
  * Represents a way received from the reader.
  * <p>
@@ -30,6 +32,13 @@ public class ReaderWay extends ReaderElement {
 
     public ReaderWay(long id) {
         super(id, Type.WAY);
+    }
+
+    /**
+     * Adopts the given (mutable) tag map without copying it, or null for no tags.
+     */
+    public ReaderWay(long id, Map<String, Object> tags) {
+        super(id, Type.WAY, tags);
     }
 
     public LongArrayList getNodes() {

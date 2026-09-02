@@ -19,8 +19,8 @@ package com.graphhopper.reader;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Represents a relation received from the reader.
@@ -32,7 +32,14 @@ public class ReaderRelation extends ReaderElement {
     protected List<Member> members;
 
     public ReaderRelation(long id) {
-        super(id, Type.RELATION, new HashMap<>(2));
+        super(id, Type.RELATION);
+    }
+
+    /**
+     * Adopts the given (mutable) tag map without copying it, or null for no tags.
+     */
+    public ReaderRelation(long id, Map<String, Object> tags) {
+        super(id, Type.RELATION, tags);
     }
 
     @Override
